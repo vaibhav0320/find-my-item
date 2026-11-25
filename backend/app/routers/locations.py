@@ -1,0 +1,352 @@
+import json
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import FileResponse
+from sqlmodel import Session, col, func, select
+
+from ..database import get_session
+from ..models import Floor, Item, Location
+from ..schemas import (
+    ItemOut,
+    LocationCreate,
+    LocationDetail,
+    LocationOut,
+    LocationRestore,
+    LocationUpdate,
+    MapLayoutUpdate,
+    NextCodeOut,
+    Position,
+)
+from ..services.floors import (
+    GRID_H, GRID_W, MIN_ROOM, default_floor, effective_door_len, rects_overlap,
+)
+from ..services.codes import next_child_code, parse_code, room_code
+from ..services.photos import delete_files, file_response, save_upload
+from ..services.qr import make_qr_png, scan_url
+from ..services.serialize import item_out, location_detail, location_out
+from ..services.tree import descendant_ids, find_by_token_or_code
+
+router = APIRouter(prefix="/api/locations", tags=["locations"])
+
+
+def _get_or_404(session: Session, location_id: int) -> Location:
+    loc = session.get(Location, location_id)
+    if loc is None:
+        raise HTTPException(404, "We could not find that place.")
+    return loc
+
+
+@router.get("", response_model=list[LocationOut])
+def list_locations(
+    parent_id: str | None = Query(
+        default=None, description='A location id, or "null" for top-level rooms. Omit for all.'
+    ),
+    session: Session = Depends(get_session),
+):
+    query = select(Location)
+    if parent_id == "null":
+        query = query.where(col(Location.parent_id).is_(None))
+    elif parent_id is not None:
+        try:
+            query = query.where(Location.parent_id == int(parent_id))
+        except ValueError:
+            raise HTTPException(422, 'parent_id must be a number or "null".')
+    rows = session.exec(query.order_by(Location.id)).all()
+    return [location_out(session, r) for r in rows]
+
+
+# Must be declared before "/{location_id}" so "next-code" is not parsed as an id.
+@router.get("/next-code", response_model=NextCodeOut)
+def preview_next_code(
+    parent_id: int,
+    position: Position | None = None,
+    session: Session = Depends(get_session),
+):
+    parent = _get_or_404(session, parent_id)
+    return NextCodeOut(code=next_child_code(session, parent, position))
+
+
+@router.put("/map-layout", response_model=list[LocationOut])
+def save_map_layout(body: MapLayoutUpdate, session: Session = Depends(get_session)):
+    """Save (or reset) where rooms sit on their floor plan. All rooms are checked together."""
+    rooms = session.exec(select(Location).where(col(Location.parent_id).is_(None))).all()
+    by_id = {r.id: r for r in rooms}
+    floor_ids = set(session.exec(select(Floor.id)).all())
+    default_id = default_floor(session).id
+    state = {
+        r.id: dict(
+            floor_id=r.floor_id, plan_unplaced=bool(r.plan_unplaced),
+            plan_x=r.plan_x, plan_y=r.plan_y, plan_w=r.plan_w, plan_h=r.plan_h,
+            door_side=r.door_side, door_offset=r.door_offset,
+            doors_json=r.doors_json,
+        )
+        for r in rooms
+    }
+    for entry in body.positions:
+        if session.get(Location, entry.id) is None:
+            raise HTTPException(404, "We could not find that place.")
+        if entry.id not in by_id:
+            raise HTTPException(422, "Only rooms can be placed on the floor plan.")
+        if entry.floor_id is not None and entry.floor_id not in floor_ids:
+            raise HTTPException(422, "That floor does not exist.")
+        if entry.unplaced:
+            state[entry.id] = dict(
+                floor_id=None, plan_unplaced=True, plan_x=None, plan_y=None, plan_w=None, plan_h=None,
+                door_side=None, door_offset=None, doors_json=None,
+            )
+            continue
+        box = (entry.x, entry.y, entry.w, entry.h)
+        if all(v is None for v in box):
+            state[entry.id] = dict(
+                floor_id=entry.floor_id, plan_unplaced=False, plan_x=None, plan_y=None, plan_w=None, plan_h=None,
+                door_side=None, door_offset=None, doors_json=None,
+            )
+            continue
+        if any(v is None for v in box):
+            raise HTTPException(422, "A room needs x, y, w and h together (or none of them).")
+        x, y, w, h = box
+        if w < MIN_ROOM or h < MIN_ROOM:
+            raise HTTPException(422, f"A room must be at least {MIN_ROOM} squares wide and tall.")
+        if x < 0 or y < 0 or x + w > GRID_W or y + h > GRID_H:
+            raise HTTPException(422, "That room does not fit on the floor plan.")
+
+        if entry.doors is not None:
+            if len(entry.doors) == 0:
+                raise HTTPException(422, "A room needs at least one door.")
+            raw_doors = [(d.side, d.offset) for d in entry.doors]
+        else:
+            side = entry.door_side or "S"
+            length = w if side in ("N", "S") else h
+            dlen = effective_door_len(length)
+            offset = entry.door_offset if entry.door_offset is not None else (length - dlen) // 2
+            raw_doors = [(side, offset)]
+
+        wall_spans: dict[str, list[tuple[int, int]]] = {}
+        for d_side, d_offset in raw_doors:
+            length = w if d_side in ("N", "S") else h
+            dlen = effective_door_len(length)
+            if d_offset < 0 or d_offset > length - dlen:
+                raise HTTPException(422, "The door does not fit on that wall.")
+            span = (d_offset, d_offset + dlen)
+            spans_here = wall_spans.setdefault(d_side, [])
+            if any(span[0] < other[1] and other[0] < span[1] for other in spans_here):
+                raise HTTPException(422, "Two doors overlap on the same wall.")
+            spans_here.append(span)
+
+        state[entry.id] = dict(
+            floor_id=entry.floor_id, plan_unplaced=False, plan_x=x, plan_y=y, plan_w=w, plan_h=h,
+            door_side=raw_doors[0][0],
+            door_offset=raw_doors[0][1],
+            doors_json=json.dumps([{"side": s, "offset": o} for s, o in raw_doors]),
+        )
+
+    placed: dict[int, list[tuple[int, int, int, int]]] = {}
+    for room_id, s in state.items():
+        if s["plan_unplaced"] or s["plan_x"] is None:
+            continue
+        rect = (s["plan_x"], s["plan_y"], s["plan_w"], s["plan_h"])
+        on_floor = placed.setdefault(s["floor_id"] or default_id, [])
+        if any(rects_overlap(rect, other) for other in on_floor):
+            raise HTTPException(422, "Two rooms overlap on the same floor.")
+        on_floor.append(rect)
+
+    for room_id, fields in state.items():
+        room = by_id[room_id]
+        for name, value in fields.items():
+            setattr(room, name, value)
+        session.add(room)
+    session.commit()
+    ordered = sorted(rooms, key=lambda r: r.id)
+    return [location_out(session, r) for r in ordered]
+
+
+# The two lookups below serve the in-page scanner. They are declared before "/{location_id}"
+# routes on purpose, so a code such as "items" can never be mistaken for an id route.
+@router.get("/by-token/{token}", response_model=LocationDetail)
+def find_by_token(token: str, session: Session = Depends(get_session)):
+    loc = find_by_token_or_code(session, token)  # new labels hold the code, old ones a token
+    if loc is None:
+        raise HTTPException(404, "That label does not match any place.")
+    return location_detail(session, loc)
+
+
+@router.get("/by-code/{code}", response_model=LocationDetail)
+def find_by_code(code: str, session: Session = Depends(get_session)):
+    loc = session.exec(
+        select(Location).where(Location.code == code.strip().upper())
+    ).first()
+    if loc is None:
+        raise HTTPException(404, f'We could not find a place with the code "{code.strip()}".')
+    return location_detail(session, loc)
+
+
+@router.post("", response_model=LocationDetail, status_code=201)
+def create_location(body: LocationCreate, session: Session = Depends(get_session)):
+    if body.parent_id is None:
+        loc = Location(
+            name=body.name.strip(),
+            kind="room",
+            code=room_code(session, body.name, body.code_prefix),
+            type=body.type,
+            hint=body.hint,
+        )
+    else:
+        parent = _get_or_404(session, body.parent_id)
+        position = (body.position or "Floor") if parent.kind == "room" else None
+        loc = Location(
+            name=body.name.strip(),
+            kind="container",
+            parent_id=parent.id,
+            code=next_child_code(session, parent, position),
+            type=body.type,
+            position=position,
+            hint=body.hint,
+        )
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    return location_detail(session, loc)
+
+
+@router.post("/restore", response_model=LocationDetail, status_code=201)
+def restore_location(body: LocationRestore, session: Session = Depends(get_session)):
+    """Bring back a place whose label is already stuck on a cabinet, keeping the printed code.
+
+    Parents must come back first (BED, then BED-1, then BED-1.1). New places still get
+    "highest + 1" codes, so a restored code is never handed out twice.
+    """
+    parsed = parse_code(body.code)
+    if parsed is None:
+        raise HTTPException(422, "That is not one of our label codes.")
+    if session.exec(select(Location.id).where(Location.code == body.code)).first() is not None:
+        raise HTTPException(409, "A place with this label code already exists.")
+    fields = dict(name=body.name, type=body.type, hint=body.hint, code=body.code)
+    if parsed.parent_code is None:
+        loc = Location(kind="room", **fields)
+    else:
+        parent = session.exec(
+            select(Location).where(Location.code == parsed.parent_code)
+        ).first()
+        if parent is None:
+            raise HTTPException(
+                409, f"Please bring back {parsed.parent_code} first, then this one."
+            )
+        loc = Location(
+            kind="container", parent_id=parent.id, position=parsed.position, **fields
+        )
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    return location_detail(session, loc)
+
+
+@router.get("/{location_id}", response_model=LocationDetail)
+def get_location(location_id: int, session: Session = Depends(get_session)):
+    return location_detail(session, _get_or_404(session, location_id))
+
+
+@router.get(
+    "/{location_id}/qr.png",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}}},
+)
+def location_qr(
+    location_id: int,
+    box_size: int = Query(default=10, ge=4, le=30, description="Pixels per QR square"),
+    session: Session = Depends(get_session),
+):
+    loc = _get_or_404(session, location_id)
+    return Response(
+        content=make_qr_png(scan_url(loc), box_size),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.post("/{location_id}/photo", response_model=LocationDetail)
+def set_location_photo(
+    location_id: int,
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+):
+    """Add or replace the single photo of a room / cabinet."""
+    loc = _get_or_404(session, location_id)
+    new_path = save_upload(file, "locations", str(loc.id))
+    old_path, loc.photo_path = loc.photo_path, new_path
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    delete_files(old_path)
+    return location_detail(session, loc)
+
+
+@router.delete("/{location_id}/photo", response_model=LocationDetail)
+def remove_location_photo(location_id: int, session: Session = Depends(get_session)):
+    loc = _get_or_404(session, location_id)
+    old_path, loc.photo_path = loc.photo_path, None
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    delete_files(old_path)
+    return location_detail(session, loc)
+
+
+@router.get("/{location_id}/photo", response_class=FileResponse)
+def get_location_photo(location_id: int, session: Session = Depends(get_session)):
+    return file_response(_get_or_404(session, location_id).photo_path)
+
+
+@router.get("/{location_id}/thumb", response_class=FileResponse)
+def get_location_thumb(location_id: int, session: Session = Depends(get_session)):
+    return file_response(_get_or_404(session, location_id).photo_path, thumb=True)
+
+
+@router.patch("/{location_id}", response_model=LocationDetail)
+def update_location(
+    location_id: int, body: LocationUpdate, session: Session = Depends(get_session)
+):
+    loc = _get_or_404(session, location_id)
+    changes = body.model_dump(exclude_unset=True)
+    if "name" in changes and changes["name"] is None:
+        raise HTTPException(422, "A place must have a name.")
+    for field, value in changes.items():
+        setattr(loc, field, value)
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    return location_detail(session, loc)
+
+
+@router.delete("/{location_id}", status_code=204)
+def delete_location(location_id: int, session: Session = Depends(get_session)):
+    loc = _get_or_404(session, location_id)
+    has_children = session.exec(
+        select(func.count()).select_from(Location).where(Location.parent_id == loc.id)
+    ).one()
+    has_items = session.exec(
+        select(func.count()).select_from(Item).where(Item.location_id == loc.id)
+    ).one()
+    if has_children or has_items:
+        raise HTTPException(
+            409,
+            "This place is not empty. Move or remove what is inside it first.",
+        )
+    photo_path = loc.photo_path
+    session.delete(loc)
+    session.commit()
+    delete_files(photo_path)
+    return Response(status_code=204)
+
+
+@router.get("/{location_id}/items", response_model=list[ItemOut])
+def items_in_location(
+    location_id: int,
+    recursive: bool = False,
+    session: Session = Depends(get_session),
+):
+    _get_or_404(session, location_id)
+    ids = descendant_ids(session, location_id) if recursive else [location_id]
+    items = session.exec(
+        select(Item).where(col(Item.location_id).in_(ids)).order_by(Item.name)
+    ).all()
+    return [item_out(session, i) for i in items]

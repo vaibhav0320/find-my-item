@@ -1,0 +1,9 @@
+{
+  "name": "Find My Item",
+  "short_name": "Find My Item",
+  "start_url": "index.html",
+  "display": "standalone",
+  "background_color": "#faf6f0",
+  "theme_color": "#b84a24",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

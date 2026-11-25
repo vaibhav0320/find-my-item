@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.DS_Store
+
+backend/data/*
+!backend/data/.gitkeep
+backend/media/*
+!backend/media/.gitkeep
+
+scripts/e2e/node_modules/
+scripts/e2e/screenshots/
+
+# PIDs, mode and logs of scripts/servers.sh
+.run/
+
+# HTTPS certificates (private keys!) made by scripts/make_cert.sh
+certs/

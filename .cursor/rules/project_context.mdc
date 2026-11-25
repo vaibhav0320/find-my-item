@@ -1,0 +1,35 @@
+---
+description: Project conventions for Find My Item
+alwaysApply: true
+---
+
+## Find My Item conventions
+
+- Repo layout: `backend/` (FastAPI, SQLModel), `frontend/` (vanilla JS, no framework/build), `memory-bank/`, `scripts/`.
+- Venv is `.venv/` at the repo root; deps are in `backend/requirements.txt`. Run tests with
+  `cd backend && ../.venv/bin/python -m pytest`.
+- API and frontend stay separate: the frontend only talks to `/api/*` via `frontend/js/api.js`.
+- UI is for older / non-technical users: large text and tap targets, picture + label together,
+  plain words, confirm before delete, breadcrumbs everywhere, thumbnail on every list row/tile.
+- Never insert user text with innerHTML in the frontend; use the `h()` helper (textContent).
+- Frontend gotchas (each caused a real bug): never call raw `el.replaceChildren(...)` (prints "null", no array
+  flattening) - use `fill(el, ...)`; printable labels use `.print-label` (not `.label`, which styles form headings);
+  keep the global `[hidden]{display:none !important}`; after frontend changes run `scripts/e2e/run.sh`.
+- Never use native `confirm()`/`alert` for confirmations: use `confirmSheet()` from `ui.js` (e2e presses it automatically).
+- Every page needs `viewport-fit=cover`; keep fixed bars padded with `env(safe-area-inset-*)`.
+- Text size is a class on `<html>` (`text-large` / `text-xlarge`); size everything in `rem`, never fixed px (except the
+  tab captions and the "A" buttons), and keep those rules inside `@media screen`. Check no horizontal scroll at 390px.
+- Names (places, items) are trimmed and never blank or null: use `clean_name` / `blank_to_none` in `schemas.py`.
+- Location codes are server-generated (`BED`, `BED-1`, `BED-L1`, `BED-W1`, `BED-1.1`) and must never be reused.
+  The only exception is `POST /api/locations/restore`, which re-creates a lost place under its printed code. The QR
+  encodes the code (`/l/<code>`), never a random token, so printed labels survive data loss: do not change that format.
+- In tests, create `TestClient(app)` without `with` so the lifespan does not create the real DB.
+- HTTPS is a mode switch for BOTH servers (`--https` on run_backend.sh and run_frontend.sh). Never hard-code `http://` in the frontend;
+  derive from `location.protocol`. Never serve or commit anything from `certs/` other than `rootCA.pem`; private keys stay 0600.
+  After touching HTTPS/scanner code also run `scripts/e2e/run.sh --https`.
+- Start/stop both servers in the background: `scripts/servers.sh start|stop|restart|status|logs [--https]` (stop first before `scripts/e2e/run.sh`).
+- Sandbox: `.git` writes need `git_write`; pip downloads need `full_network` (use `--default-timeout 60 --retries 5`).
+- Floor plan (`js/minimap.js`): rooms are rectangles on a 24x16 snap grid per floor (`Floor` table; `plan_x/y/w/h`, door side + offset on
+  the room). Drag uses window pointer listeners + `touch-action:none`; never rebuild the dragged element mid-drag (move styles in place).
+  Every drag action needs a button/keyboard twin. Rooms may not overlap (checked in the browser and in `PUT /api/locations/map-layout`).
+  After a model change run `init_db()` once on the real DB (some tests use it); e2e drags must scroll the plan into view first.

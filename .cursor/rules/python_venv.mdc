@@ -1,0 +1,14 @@
+---
+description: Use a Python virtual environment for all test and CLI runs
+globs:
+alwaysApply: true
+---
+
+## Python virtual environment (tests and commands)
+
+- **Always use the project’s Python virtual environment** when running anything that executes project code, installs dependencies, or acts as a test (e.g. `pytest`, `python -m xnsctl`, `pip install`, smoke scripts).
+- Prefer an **explicit interpreter path** if no shell activation is assumed, for example:
+  - macOS/Linux: `.venv/bin/python` or `venv/bin/python`
+  - Windows: `.venv\Scripts\python.exe`
+- **Do not** rely on bare system `python3` / `pip3` for those runs unless the user has stated there is no venv; if no venv exists yet, create one under the repo (e.g. `python3 -m venv .venv`) and install from `requirements.txt` **inside** that environment—still only when the user approves network/tool runs.
+- This keeps dependency prompts predictable and avoids “ModuleNotFoundError” on the host Python when the user approves command execution.

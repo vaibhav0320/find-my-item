@@ -1,0 +1,120 @@
+// Change the details of an existing item (?item=ID) or place (?place=ID).
+// Photos are changed on the item / place page itself; label codes and positions never change.
+import { api } from "./api.js?v=5";
+import {
+  CABINET_TYPES, button, codeChip, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
+  showError, stepper, submitWith, thumb,
+} from "./ui.js?v=5";
+import { placePicker } from "./placepicker.js?v=5";
+
+const itemId = Number(params.get("item")) || null;
+const placeId = Number(params.get("place")) || null;
+const { main } = mountShell({ title: "Change details", activeTab: "home" });
+
+// What is being edited: a picture and name, so people can see they opened the right thing.
+const whoIs = (entity, name, iconName) =>
+  h("div", { class: "card detail-hero" }, thumb(entity, { size: 64, fallback: iconName }), h("strong", {}, name));
+
+const cancelButton = (href) => button("Cancel", { href });
+
+// ---------- item ----------
+async function editItem() {
+  const [item, locations] = await Promise.all([api.items.get(itemId), api.locations.list()]);
+  const back = `item.html?id=${item.id}`;
+  mountShell({ title: "Change item", backHref: back, crumbs: item.location_path, activeTab: "home" });
+
+  const name = h("input", { type: "text", value: item.name, autocomplete: "off", maxlength: "120" });
+  const notes = h("textarea", { maxlength: "1000", placeholder: "Anything that helps you remember (optional)" });
+  notes.value = item.description || "";
+  const tags = h("input", { type: "text", value: item.tags.join(", "), placeholder: "For example: winter, bedding (optional)", autocapitalize: "none", autocorrect: "off", autocomplete: "off", enterkeyhint: "done" });
+  const qty = stepper(item.quantity);
+  const where = placePicker({ locations, selectedId: item.location_id });
+  const err = errorBox();
+
+  fill(
+    main,
+    whoIs(item, item.name, "camera"),
+    h(
+      "form",
+      {
+        onsubmit: (e) => submitWith(e, err, async () => {
+          if (!name.value.trim()) throw new Error("Please type what the item is called.");
+          const destination = where.getId();
+          if (!destination) throw new Error("Please choose where the item is kept.");
+          await api.items.update(item.id, {
+            name: name.value.trim(),
+            description: notes.value.trim() || null,
+            quantity: qty.get(),
+            tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
+            location_id: destination,
+          });
+          location.href = back;
+        }),
+      },
+      field("What is it called?", name),
+      field("Where is it kept?", where.element, "Choose a different place if you have moved it."),
+      h("div", { class: "field" }, h("div", { class: "label" }, "How many?"), qty.element),
+      field("Notes", notes),
+      field("Tags", tags, "Words that help search later. Separate with commas."),
+      err,
+      h("div", { class: "actions" }, button("Save changes", { primary: true, type: "submit", iconName: "edit" }), cancelButton(back)),
+    ),
+  );
+}
+
+// ---------- place ----------
+async function editPlace() {
+  const loc = await api.locations.get(placeId);
+  const back = `location.html?id=${loc.id}`;
+  mountShell({ title: "Change place", backHref: back, crumbs: loc.path, activeTab: "home" });
+
+  const isRoom = loc.kind === "room";
+  // Keep an older, unusual type selectable so saving never silently changes it.
+  const types = loc.type && !CABINET_TYPES.includes(loc.type) ? [...CABINET_TYPES, loc.type] : CABINET_TYPES;
+  let type = loc.type || null;
+  const name = h("input", { type: "text", value: loc.name, autocomplete: "off", maxlength: "80" });
+  const hint = h("input", { type: "text", value: loc.hint || "", maxlength: "200", placeholder: "For example: Above the bed, use the step-stool (optional)" });
+  const err = errorBox();
+
+  fill(
+    main,
+    whoIs(loc, loc.name, locationIconName(loc)),
+    h(
+      "form",
+      {
+        onsubmit: (e) => submitWith(e, err, async () => {
+          if (!name.value.trim()) throw new Error("Please type a name for it.");
+          const changes = { name: name.value.trim(), hint: hint.value.trim() || null };
+          if (!isRoom) changes.type = type;
+          await api.locations.update(loc.id, changes);
+          location.href = back;
+        }),
+      },
+      field("Name", name),
+      isRoom
+        ? null
+        : h("div", { class: "field" }, h("div", { class: "label" }, "What kind is it?"),
+            pillGroup(types.map((t) => ({ key: t, label: t })), type, (v) => { type = v; })),
+      field("How to find it", hint, "A short tip for anyone looking for it."),
+      h(
+        "div",
+        { class: "card" },
+        h("div", { class: "detail-hero" }, codeChip(loc.code), h("span", {}, "Its label code")),
+        h("p", { class: "muted small" }, "The code stays the same, so labels you have already printed keep working."),
+      ),
+      err,
+      h("div", { class: "actions" }, button("Save changes", { primary: true, type: "submit", iconName: "edit" }), cancelButton(back)),
+    ),
+  );
+}
+
+async function load() {
+  try {
+    if (itemId) await editItem();
+    else if (placeId) await editPlace();
+    else showError(main, new Error("Nothing was chosen to change."));
+  } catch (err) {
+    showError(main, err, load);
+  }
+}
+load();
