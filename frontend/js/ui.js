@@ -1,6 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=14";
+import { api, mediaUrl } from "./api.js?v=15";
+import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=15";
 
 export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -213,13 +214,18 @@ export const UNPLACED_ITEM_LABEL = "No place assigned yet";
 // ---------- list pieces ----------
 export function formatItemPath(item) {
   const steps = (item.location_path || []).map((p) => (p.code ? `${p.name} (${p.code})` : p.name));
-  if (!steps.length) return UNPLACED_ITEM_LABEL;
+  if (!steps.length) {
+    const base = UNPLACED_ITEM_LABEL;
+    return item.home_name ? `${item.home_name} · ${base}` : base;
+  }
   if (item.floor_name) steps.unshift(item.floor_name);
-  return steps.join(" › ");
+  const path = steps.join(" › ");
+  return item.home_name ? `${item.home_name} · ${path}` : path;
 }
 
 export function locationTile(loc) {
   const bits = [];
+  if (loc.home_name) bits.push(loc.home_name);
   if (loc.type) bits.push(loc.type);
   if (loc.child_count) bits.push(plural(loc.child_count, "area"));
   bits.push(plural(loc.item_count || 0, "item"));
@@ -729,6 +735,26 @@ function burgerMenuControl() {
   return wrap;
 }
 
+function homeSwitcherBar() {
+  const wrap = h("div", { class: "home-switcher field", hidden: true });
+  loadHomes()
+    .then((homes) => {
+      if (homes.length <= 1) {
+        wrap.hidden = true;
+        return;
+      }
+      wrap.hidden = false;
+      const pills = homes.map((home) => ({ key: String(home.id), label: home.name }));
+      fill(
+        wrap,
+        h("div", { class: "label" }, "Which home?"),
+        pillGroup(pills, String(getActiveHomeId()), (key) => setActiveHomeId(Number(key))),
+      );
+    })
+    .catch(() => {});
+  return wrap;
+}
+
 export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home", hideTabs = false }) {
   const header = document.getElementById("header");
   const main = document.getElementById("main");
@@ -761,6 +787,7 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
       ),
     ),
     h("h1", {}, title),
+    hideTabs ? null : homeSwitcherBar(),
     crumbs && crumbs.length
       ? h(
           "nav",

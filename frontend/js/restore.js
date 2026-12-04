@@ -1,10 +1,11 @@
 // Bring a place back under the code already printed on its label (used after data loss, so labels
 // never have to be reprinted). Opened with ?code=BED-1.1 (and &back=<code> while parents are restored first).
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
+import { getActiveHomeId } from "./homes.js?v=15";
 import {
   CABINET_TYPES, button, codeChip, emptyState, errorBox, field, h, mountShell, params, photoPicker, pillGroup,
   showError, submitWith, fill,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Bring a place back", activeTab: "scan", backHref: "scan.html" });
 
@@ -41,6 +42,7 @@ function form(parent) {
         name: name.value.trim(),
         type: isRoom ? null : type,
         hint: hint.value.trim() || null,
+        home_id: getActiveHomeId(),
       });
       if (photo.getFiles().length) {
         try { await api.locations.uploadPhoto(created.id, photo.getFiles()[0]); } catch { /* saved without the photo */ }

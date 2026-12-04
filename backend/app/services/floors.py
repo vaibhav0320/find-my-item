@@ -1,6 +1,7 @@
 from sqlmodel import Session, col, func, select
 
 from ..models import Floor, Location
+from .homes import default_home, resolve_home_id
 
 GRID_W = 40  # floor plan snap grid, in units
 GRID_H = 28
@@ -20,11 +21,14 @@ def effective_door_len(wall_length: int) -> int:
     return min(DOOR_LEN, max(1, wall_length))
 
 
-def default_floor(session: Session) -> Floor:
+def default_floor(session: Session, home_id: int | None = None) -> Floor:
     """The floor rooms belong to when they name none: level 0, else the lowest. Created on first use."""
-    floors = session.exec(select(Floor).order_by(Floor.level, Floor.id)).all()
+    hid = resolve_home_id(session, home_id)
+    floors = session.exec(
+        select(Floor).where(Floor.home_id == hid).order_by(Floor.level, Floor.id)
+    ).all()
     if not floors:
-        floor = Floor(name="Ground floor", level=0)
+        floor = Floor(name="Ground floor", level=0, home_id=hid)
         session.add(floor)
         session.commit()
         session.refresh(floor)
@@ -35,12 +39,18 @@ def default_floor(session: Session) -> Floor:
 def rooms_on_floor(session: Session, floor: Floor) -> int:
     """How many placed rooms are on this floor (rooms without a floor count for the default floor)."""
     is_placed = (col(Location.plan_unplaced).is_(None)) | (Location.plan_unplaced == False)  # noqa: E712
-    query = select(func.count()).select_from(Location).where(Location.floor_id == floor.id, is_placed)
+    home_filter = Location.home_id == floor.home_id
+    query = select(func.count()).select_from(Location).where(
+        Location.floor_id == floor.id, is_placed, home_filter
+    )
     count = session.exec(query).one()
-    if default_floor(session).id == floor.id:
+    if default_floor(session, floor.home_id).id == floor.id:
         count += session.exec(
             select(func.count()).select_from(Location).where(
-                col(Location.parent_id).is_(None), col(Location.floor_id).is_(None), is_placed
+                col(Location.parent_id).is_(None),
+                col(Location.floor_id).is_(None),
+                is_placed,
+                home_filter,
             )
         ).one()
     return count

@@ -1,12 +1,13 @@
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlmodel import Session, func, select
 
 from ..database import get_session
 from ..models import Floor
 from ..schemas import FloorCreate, FloorOut, FloorStair, FloorUpdate
 from ..services.floors import GRID_H, GRID_W, default_floor, rects_overlap, rooms_on_floor, stair_dims
+from ..services.homes import get_home_or_404, resolve_home_id
 
 router = APIRouter(prefix="/api/floors", tags=["floors"])
 
@@ -48,14 +49,28 @@ def _get_or_404(session: Session, floor_id: int) -> Floor:
 
 
 @router.get("", response_model=list[FloorOut])
-def list_floors(session: Session = Depends(get_session)):
-    default_floor(session)  # a home always has at least the ground floor
-    return [_out(f) for f in session.exec(select(Floor).order_by(Floor.level, Floor.id)).all()]
+def list_floors(
+    home_id: int | None = Query(default=None, description="Floors for this home"),
+    session: Session = Depends(get_session),
+):
+    hid = resolve_home_id(session, home_id)
+    default_floor(session, hid)
+    return [
+        _out(f)
+        for f in session.exec(
+            select(Floor).where(Floor.home_id == hid).order_by(Floor.level, Floor.id)
+        ).all()
+    ]
 
 
 @router.post("", response_model=FloorOut, status_code=201)
-def create_floor(body: FloorCreate, session: Session = Depends(get_session)):
-    floor = Floor(name=body.name, level=body.level)
+def create_floor(
+    body: FloorCreate,
+    home_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+):
+    hid = resolve_home_id(session, home_id)
+    floor = Floor(name=body.name, level=body.level, home_id=hid)
     session.add(floor)
     session.commit()
     session.refresh(floor)
@@ -115,7 +130,11 @@ def update_floor(floor_id: int, body: FloorUpdate, session: Session = Depends(ge
 @router.delete("/{floor_id}", status_code=204)
 def delete_floor(floor_id: int, session: Session = Depends(get_session)):
     floor = _get_or_404(session, floor_id)
-    if session.exec(select(func.count()).select_from(Floor)).one() <= 1:
+    hid = floor.home_id
+    remaining = session.exec(
+        select(func.count()).select_from(Floor).where(Floor.home_id == hid)
+    ).one()
+    if remaining <= 1:
         raise HTTPException(409, "A home needs at least one floor.")
     if rooms_on_floor(session, floor):
         raise HTTPException(409, "This floor still has rooms. Move them to another floor first.")

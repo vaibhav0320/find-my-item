@@ -1,6 +1,7 @@
-import { api } from "./api.js?v=14";
-import { homeMinimap } from "./minimap.js?v=14";
-import { button, emptyState, formatItemPath, h, icon, itemRow, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=14";
+import { api } from "./api.js?v=15";
+import { homeScope } from "./homes.js?v=15";
+import { homeMinimap } from "./minimap.js?v=15";
+import { button, emptyState, formatItemPath, h, icon, itemRow, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "All items", activeTab: "items" });
 
@@ -32,8 +33,8 @@ function pinDetailsFor(item) {
 async function ensureMapCache() {
   if (mapCache) return mapCache;
   const [locations, floors] = await Promise.all([
-    api.locations.list(),
-    api.floors.list().catch(() => []),
+    api.locations.list(homeScope()),
+    api.floors.list(homeScope()).catch(() => []),
   ]);
   mapCache = { locations, floors };
   return mapCache;
@@ -187,10 +188,11 @@ function render() {
 
 async function load() {
   try {
-    items = await api.items.list();
+    items = await api.items.list(homeScope());
     render();
   } catch (err) {
     showError(main, err, load);
   }
 }
 load();
+window.addEventListener("fmi-home-changed", () => load());

@@ -20,6 +20,7 @@ from ..schemas import (
 from ..services.floors import (
     GRID_H, GRID_W, MIN_ROOM, default_floor, effective_door_len, rects_overlap,
 )
+from ..services.homes import default_home, get_home_or_404, resolve_home_id, root_home_id
 from ..services.codes import next_child_code, parse_code, room_code
 from ..services.photos import delete_files, file_response, get_photo_settings, save_upload
 from ..services.qr import make_qr_png, scan_url
@@ -41,9 +42,13 @@ def list_locations(
     parent_id: str | None = Query(
         default=None, description='A location id, or "null" for top-level rooms. Omit for all.'
     ),
+    home_id: int | None = Query(default=None, description="Only places in this home"),
     session: Session = Depends(get_session),
 ):
     query = select(Location)
+    if home_id is not None:
+        get_home_or_404(session, home_id)
+        query = query.where(Location.home_id == home_id)
     if parent_id == "null":
         query = query.where(col(Location.parent_id).is_(None))
     elif parent_id is not None:
@@ -67,12 +72,21 @@ def preview_next_code(
 
 
 @router.put("/map-layout", response_model=list[LocationOut])
-def save_map_layout(body: MapLayoutUpdate, session: Session = Depends(get_session)):
+def save_map_layout(
+    body: MapLayoutUpdate,
+    home_id: int | None = Query(default=None, description="Which home's map is being saved"),
+    session: Session = Depends(get_session),
+):
     """Save (or reset) where rooms sit on their floor plan. All rooms are checked together."""
-    rooms = session.exec(select(Location).where(col(Location.parent_id).is_(None))).all()
+    hid = resolve_home_id(session, home_id)
+    rooms = session.exec(
+        select(Location).where(col(Location.parent_id).is_(None), Location.home_id == hid)
+    ).all()
     by_id = {r.id: r for r in rooms}
-    floor_ids = set(session.exec(select(Floor.id)).all())
-    default_id = default_floor(session).id
+    floor_ids = set(
+        session.exec(select(Floor.id).where(Floor.home_id == hid)).all()
+    )
+    default_id = default_floor(session, hid).id
     state = {
         r.id: dict(
             floor_id=r.floor_id, plan_unplaced=bool(r.plan_unplaced),
@@ -260,20 +274,26 @@ def find_by_code(code: str, session: Session = Depends(get_session)):
 @router.post("", response_model=LocationDetail, status_code=201)
 def create_location(body: LocationCreate, session: Session = Depends(get_session)):
     if body.parent_id is None:
+        hid = resolve_home_id(session, body.home_id)
         loc = Location(
             name=body.name.strip(),
             kind="room",
+            home_id=hid,
             code=room_code(session, body.name, body.code_prefix),
             type=body.type,
             hint=body.hint,
         )
     else:
         parent = _get_or_404(session, body.parent_id)
+        phid = parent.home_id or root_home_id(session, parent.id)
+        if phid is None:
+            raise HTTPException(422, "That parent place is not linked to a home.")
         position = (body.position or "Floor") if parent.kind == "room" else None
         loc = Location(
             name=body.name.strip(),
             kind="container",
             parent_id=parent.id,
+            home_id=phid,
             code=next_child_code(session, parent, position),
             type=body.type,
             position=position,
@@ -298,8 +318,9 @@ def restore_location(body: LocationRestore, session: Session = Depends(get_sessi
     if session.exec(select(Location.id).where(Location.code == body.code)).first() is not None:
         raise HTTPException(409, "A place with this label code already exists.")
     fields = dict(name=body.name, type=body.type, hint=body.hint, code=body.code)
+    hid = resolve_home_id(session, body.home_id)
     if parsed.parent_code is None:
-        loc = Location(kind="room", **fields)
+        loc = Location(kind="room", home_id=hid, **fields)
     else:
         parent = session.exec(
             select(Location).where(Location.code == parsed.parent_code)
@@ -308,8 +329,13 @@ def restore_location(body: LocationRestore, session: Session = Depends(get_sessi
             raise HTTPException(
                 409, f"Please bring back {parsed.parent_code} first, then this one."
             )
+        phid = parent.home_id or root_home_id(session, parent.id) or hid
         loc = Location(
-            kind="container", parent_id=parent.id, position=parsed.position, **fields
+            kind="container",
+            parent_id=parent.id,
+            home_id=phid,
+            position=parsed.position,
+            **fields,
         )
     session.add(loc)
     session.commit()

@@ -2,7 +2,8 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
+import { getActiveHomeId, homeScope } from "./homes.js?v=15";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -36,7 +37,7 @@ import {
   targetFloorForStair,
   underStairsFreeRect,
   wallLength,
-} from "./minimap.js?v=14";
+} from "./minimap.js?v=15";
 import {
   CABINET_TYPES,
   button,
@@ -54,7 +55,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 
@@ -153,8 +154,8 @@ function sizeControl(labelText, inputId, initialValue, min, max, onCommit) {
 async function load() {
   try {
     const [allLocations, floorsIn] = await Promise.all([
-      api.locations.list(),
-      api.floors.list().catch(() => []),
+      api.locations.list(homeScope()),
+      api.floors.list(homeScope()).catch(() => []),
     ]);
     const rooms = allLocations.filter((l) => l.kind === "room");
     if (!rooms.length) {
@@ -1127,7 +1128,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     refreshBar();
     try {
       const { positions, containers } = buildPayload(reset);
-      await api.locations.saveMapLayout(positions, containers);
+      await api.locations.saveMapLayout(positions, containers, getActiveHomeId());
       if (!virtualFloor) {
         for (const f of floors) {
           const nextStairs = reset ? [] : stairsOnFloor(f.id);
@@ -1157,7 +1158,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
         const level = isUp
           ? Math.max(...floors.map((f) => f.level)) + 1
           : Math.min(...floors.map((f) => f.level)) - 1;
-        const created = await api.floors.create({ name, level });
+        const created = await api.floors.create({ name, level }, getActiveHomeId());
         floors = [...floors, created].sort((a, b) => a.level - b.level || a.id - b.id);
         const neighbor = targetFloorForStair(floors, created.id, isUp ? "down" : "up");
         const incomingDir = isUp ? "up" : "down";
@@ -1190,7 +1191,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     if (!(await confirmSheet(`Remove the floor "${floor.name}"?`, { confirmLabel: "Remove floor", danger: true }))) return;
     try {
       const { positions, containers } = buildPayload(false);
-      await api.locations.saveMapLayout(positions, containers);
+      await api.locations.saveMapLayout(positions, containers, getActiveHomeId());
       await api.floors.remove(floor.id);
       floors = floors.filter((f) => f.id !== floor.id);
       stairs.delete(floor.id);
@@ -2472,3 +2473,4 @@ function renderEditor(allLocations, rooms, floorsIn) {
 }
 
 load();
+window.addEventListener("fmi-home-changed", () => load());

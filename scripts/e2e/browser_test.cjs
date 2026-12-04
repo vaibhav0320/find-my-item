@@ -15,16 +15,22 @@ const STEP_MS = Number(process.env.E2E_STEP_TIMEOUT_MS) || 90_000;
 const TOTAL_MS = Number(process.env.E2E_TIMEOUT_MS) || 600_000;
 const log = (msg) => process.stderr.write(`${msg}\n`);
 
-const api = async (path) => {
+const api = async (path, opts = {}) => {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15_000);
   try {
-    const res = await fetch(API + path, { signal: ctrl.signal });
+    const res = await fetch(API + path, {
+      signal: ctrl.signal,
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
     return await res.json();
   } finally {
     clearTimeout(timer);
   }
 };
+const postApi = (path, body) => api(path, { method: "POST", body });
 
 let browser;
 const shutdown = async (code) => {
@@ -705,6 +711,36 @@ const totalTimer = setTimeout(() => {
     await page.waitForFunction(() => location.pathname.endsWith("item.html"), { timeout: 10000 });
     await page.waitForSelector(".minimap", { timeout: 8000 });
     expect((await api(`/api/items/${umbrella.id}`)).location_id === 2, "assigned place did not save");
+  });
+
+  await step("multiple homes: second property, switcher, and scoped home list", async () => {
+    const homes = await api("/api/homes");
+    let flat = homes.find((h) => h.name === "E2E Flat");
+    if (!flat) flat = await postApi("/api/homes", { name: "E2E Flat" });
+    const flatRoom = await postApi("/api/locations", { name: "Flat lounge", home_id: flat.id });
+    await postApi("/api/items", { name: "Flat remote", location_id: flatRoom.id, home_id: flat.id });
+
+    await go("index.html", ".tile");
+    await page.waitForSelector(".home-switcher:not([hidden])", { timeout: 8000 });
+    await clickText(".home-switcher .pill", "E2E Flat");
+    await settle();
+    const flatHome = await pageText();
+    expect(flatHome.includes("Flat lounge"), "E2E Flat should list its own room");
+    expect(!flatHome.includes("Kitchen"), "E2E Flat home page should not list Kitchen");
+
+    await clickText(".home-switcher .pill", "My home");
+    await settle();
+    expect((await pageText()).includes("Kitchen"), "My home switch should bring Kitchen back");
+
+    await go("search.html?q=flat", ".row");
+    expect((await pageText()).includes("Flat remote"), "search across all homes should find flat item");
+    await clickText(".home-switcher .pill", "E2E Flat");
+    await settle();
+    await page.waitForFunction(() => (document.querySelector("#main")?.innerText || "").includes("Flat remote"), { timeout: 8000 });
+    const onlyFlat = await pageText();
+    expect(!onlyFlat.includes("Winter blanket"), "home filter should narrow search results");
+    await clickText(".home-switcher .pill", "My home");
+    await page.evaluate(() => localStorage.setItem("fmi_active_home_id", "1"));
   });
 
   await step("auth: set outside-home password in Admin, then sign in & sign out from burger menu", async () => {

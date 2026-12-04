@@ -1,17 +1,19 @@
-import { api } from "./api.js?v=14";
-import { homeMinimap } from "./minimap.js?v=14";
+import { api } from "./api.js?v=15";
+import { homeMinimap } from "./minimap.js?v=15";
+import { homeScope } from "./homes.js?v=15";
 import {
   button, emptyState, fill, h, icon, locationTile, mountShell, showError,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Find My Item", activeTab: "home" });
 
 async function load() {
   try {
+    const scope = homeScope();
     const [allLocations, floors, unplacedItems] = await Promise.all([
-      api.locations.list(),
-      api.floors.list().catch(() => []), // the map still works (one floor) if this fails
-      api.items.list({ unplaced: true }).catch(() => []),
+      api.locations.list(scope),
+      api.floors.list(scope).catch(() => []),
+      api.items.list({ unplaced: true, ...scope }).catch(() => []),
     ]);
     const rooms = allLocations.filter((l) => l.kind === "room");
     const unplacedCount = unplacedItems.length;
@@ -110,3 +112,4 @@ async function load() {
   }
 }
 load();
+window.addEventListener("fmi-home-changed", () => load());

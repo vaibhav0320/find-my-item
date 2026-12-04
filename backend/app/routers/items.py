@@ -8,6 +8,7 @@ from ..database import get_session
 from ..models import Item, Location, Photo
 from ..schemas import ItemBulkCreate, ItemCreate, ItemMove, ItemOut, ItemUpdate
 from ..services.photos import delete_files, get_photo_settings, save_upload
+from ..services.homes import apply_item_destination, item_effective_home_id, resolve_home_id, root_home_id
 from ..services.serialize import item_out, join_tags
 
 router = APIRouter(prefix="/api/items", tags=["items"])
@@ -29,6 +30,7 @@ def _require_location(session: Session, location_id: int) -> None:
 
 @router.get("", response_model=list[ItemOut])
 def list_items(
+    home_id: int | None = Query(default=None, description="Only items in this home"),
     location_id: int | None = None,
     unplaced: bool = Query(default=False, description="Only items without an assigned place"),
     q: str | None = None,
@@ -38,6 +40,9 @@ def list_items(
     session: Session = Depends(get_session),
 ):
     query = select(Item)
+    if home_id is not None:
+        hid = resolve_home_id(session, home_id)
+        query = query.where(Item.home_id == hid)
     if unplaced:
         query = query.where(col(Item.location_id).is_(None))
     elif location_id is not None:
@@ -69,14 +74,22 @@ def list_items(
 
 @router.post("", response_model=ItemOut, status_code=201)
 def create_item(body: ItemCreate, session: Session = Depends(get_session)):
-    if body.location_id is not None:
-        _require_location(session, body.location_id)
+    hid = resolve_home_id(session, body.home_id)
+    loc_id = body.location_id
+    if loc_id is not None:
+        loc = session.get(Location, loc_id)
+        if loc is None:
+            raise HTTPException(404, "We could not find that place.")
+        hid = loc.home_id or root_home_id(session, loc.id) or hid
+    elif loc_id is None:
+        pass
     item = Item(
         name=body.name.strip(),
         description=body.description,
         quantity=body.quantity,
         tags=join_tags(body.tags),
-        location_id=body.location_id,
+        location_id=loc_id,
+        home_id=hid,
     )
     session.add(item)
     session.commit()
@@ -87,15 +100,21 @@ def create_item(body: ItemCreate, session: Session = Depends(get_session)):
 @router.post("/bulk", response_model=list[ItemOut], status_code=201)
 def bulk_create_items(body: ItemBulkCreate, session: Session = Depends(get_session)):
     """Create many items in one place (or unplaced / adhoc) in a single transaction. Result order = request order."""
-    if body.location_id is not None:
-        _require_location(session, body.location_id)
+    hid = resolve_home_id(session, body.home_id)
+    loc_id = body.location_id
+    if loc_id is not None:
+        loc = session.get(Location, loc_id)
+        if loc is None:
+            raise HTTPException(404, "We could not find that place.")
+        hid = loc.home_id or root_home_id(session, loc.id) or hid
     items = [
         Item(
             name=row.name,
             description=row.description,
             quantity=row.quantity,
             tags=join_tags(row.tags),
-            location_id=body.location_id,
+            location_id=loc_id,
+            home_id=hid,
         )
         for row in body.items
     ]
@@ -109,9 +128,7 @@ def bulk_create_items(body: ItemBulkCreate, session: Session = Depends(get_sessi
 @router.post("/move", response_model=list[ItemOut])
 def move_items(body: ItemMove, session: Session = Depends(get_session)):
     """Move many items to one place (or clear their place). If any item is missing, nothing moves."""
-    if body.location_id is not None:
-        _require_location(session, body.location_id)
-    ids = list(dict.fromkeys(body.item_ids))  # drop duplicates, keep order
+    ids = list(dict.fromkeys(body.item_ids))
     found = {
         i.id: i for i in session.exec(select(Item).where(col(Item.id).in_(ids))).all()
     }
@@ -121,7 +138,12 @@ def move_items(body: ItemMove, session: Session = Depends(get_session)):
         )
     now = datetime.now(timezone.utc)
     for item in found.values():
-        item.location_id = body.location_id
+        apply_item_destination(
+            session,
+            item,
+            location_id=body.location_id,
+            home_id=body.home_id,
+        )
         item.updated_at = now
         session.add(item)
     session.commit()
@@ -140,8 +162,10 @@ def update_item(item_id: int, body: ItemUpdate, session: Session = Depends(get_s
     for required in ("name", "quantity"):  # these can be changed but never emptied
         if required in changes and changes[required] is None:
             raise HTTPException(422, f"An item must have its {required} filled in.")
-    if "location_id" in changes and changes["location_id"] is not None:
-        _require_location(session, changes["location_id"])
+    if "location_id" in changes or "home_id" in changes:
+        loc_id = changes.pop("location_id", item.location_id)
+        hid = changes.pop("home_id", None) if "home_id" in body.model_dump(exclude_unset=True) else None
+        apply_item_destination(session, item, location_id=loc_id, home_id=hid)
     if "tags" in changes:
         changes["tags"] = join_tags(changes["tags"] or [])
     for field, value in changes.items():

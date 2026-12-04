@@ -1,8 +1,9 @@
-import { api } from "./api.js?v=14";
-import { homeMinimap } from "./minimap.js?v=14";
+import { api } from "./api.js?v=15";
+import { adoptHomeFromRecord, homeScope } from "./homes.js?v=15";
+import { homeMinimap } from "./minimap.js?v=15";
 import {
   button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
-  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=14";
+  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=15";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });
@@ -18,10 +19,11 @@ async function load() {
   try {
     const [loc, allLocations, items, floors] = await Promise.all([
       api.locations.get(id),
-      api.locations.list(),
+      api.locations.list(homeScope()),
       api.locations.items(id),
-      api.floors.list().catch(() => []),
+      api.floors.list(homeScope()).catch(() => []),
     ]);
+    adoptHomeFromRecord(loc);
     const children = allLocations.filter((l) => l.parent_id === id);
     const parentHref = loc.parent_id ? `location.html?id=${loc.parent_id}` : "index.html";
     mountShell({

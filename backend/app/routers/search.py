@@ -1,10 +1,11 @@
 import re
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, select
 
 from ..database import get_session
 from ..models import Item, Location
+from ..services.homes import get_home_or_404, item_effective_home_id, location_home_id, root_home_id
 from ..schemas import SearchOut
 from ..services.serialize import item_out, location_out
 
@@ -18,8 +19,21 @@ def _terms(q: str) -> list[str]:
     return [t for t in re.split(r"\s+", q.strip().lower()) if t]
 
 
+def _loc_home(session: Session, loc: Location, by_id: dict[int, Location]) -> int | None:
+    hid = location_home_id(loc)
+    if hid is not None:
+        return hid
+    if loc.parent_id and loc.parent_id in by_id:
+        return _loc_home(session, by_id[loc.parent_id], by_id)
+    return root_home_id(session, loc.id)
+
+
 @router.get("", response_model=SearchOut)
-def search(q: str = "", session: Session = Depends(get_session)):
+def search(
+    q: str = "",
+    home_id: int | None = Query(default=None, description="Limit results to one home"),
+    session: Session = Depends(get_session),
+):
     """Find items and places.
 
     Every word typed must match (so "blanket loft" finds blankets in a loft). Words are matched
@@ -30,6 +44,8 @@ def search(q: str = "", session: Session = Depends(get_session)):
     query = q.strip()
     if not terms:
         return SearchOut(query=query, items=[], places=[], item_total=0, place_total=0)
+    if home_id is not None:
+        get_home_or_404(session, home_id)
     phrase = " ".join(terms)
 
     places = session.exec(select(Location)).all()
@@ -56,6 +72,8 @@ def search(q: str = "", session: Session = Depends(get_session)):
     # ---- places ----
     place_hits: list[tuple[int, str, Location]] = []
     for loc in places:
+        if home_id is not None and _loc_home(session, loc, by_id) != home_id:
+            continue
         own = " ".join(filter(None, [loc.name, loc.type, loc.hint, loc.code])).lower()
         if not has_all(own + " " + path_text(loc.id)):
             continue
@@ -74,6 +92,8 @@ def search(q: str = "", session: Session = Depends(get_session)):
     # ---- items ----
     item_hits: list[tuple[int, str, Item]] = []
     for item in session.exec(select(Item)).all():
+        if home_id is not None and item_effective_home_id(session, item) != home_id:
+            continue
         own = " ".join(filter(None, [item.name, item.description, item.tags.replace(",", " ")])).lower()
         if not has_all(own + " " + path_text(item.location_id)):
             continue

@@ -1,7 +1,8 @@
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
 import {
-  button, confirmSheet, emptyState, errorBox, h, mountShell, params, pillGroup, plural, showError, thumb, fill } from "./ui.js?v=14";
-import { placePicker } from "./placepicker.js?v=14";
+  button, confirmSheet, emptyState, errorBox, h, mountShell, params, pillGroup, plural, showError, thumb, fill } from "./ui.js?v=15";
+import { getActiveHomeId, homeById, homeScope, loadHomes } from "./homes.js?v=15";
+import { placePicker } from "./placepicker.js?v=15";
 
 const fromNone = params.get("from") === "none";
 const fromId = !fromNone ? (Number(params.get("from")) || null) : null; // place the items are in now
@@ -20,8 +21,12 @@ const SCOPES = [
   { key: "all", label: "Everything inside it too" },
 ];
 
+let homes = [];
 let locations = [];
+let allLocations = [];
 let byId = new Map();
+let destCrossHome = false;
+let destHomeId = getActiveHomeId();
 let items = [];
 let selected = new Set();
 let sourceId = null;
@@ -41,6 +46,7 @@ const actionBoxDock = h("div", { class: "bulk-move-bar bulk-move-bar-dock no-pri
 const err = errorBox();
 const appEl = document.querySelector(".app");
 let destPicker;
+const destPickerSlot = h("div", {});
 
 function mountDock() {
   const nav = document.getElementById("nav");
@@ -61,7 +67,7 @@ async function loadItems() {
   fill(listBox, h("p", { class: "muted" }, "Loading…"));
   try {
     const found = sourceUnplaced
-      ? await api.items.list({ unplaced: true })
+      ? await api.items.list({ unplaced: true, ...homeScope() })
       : await api.locations.items(sourceId, recursive);
     if (token !== loadToken) return;
     items = found;
@@ -164,54 +170,135 @@ function setMoveButtonsDisabled(disabled) {
   });
 }
 
+function movingItemsAlreadyThere(destId) {
+  return items.some((i) => selected.has(i.id) && i.location_id === destId);
+}
+
+function destinationLabel() {
+  if (destPicker.isNone()) {
+    const name = homeById(homes, destCrossHome ? destHomeId : getActiveHomeId())?.name || "this home";
+    return `${name} (no place yet)`;
+  }
+  const destId = destPicker.getId();
+  if (!destId) return "";
+  return placeName(destId);
+}
+
+function rebuildDestPicker() {
+  const locs = destCrossHome
+    ? allLocations.filter((l) => l.home_id === destHomeId)
+    : locations;
+  byId = new Map([...locations, ...allLocations].map((l) => [l.id, l]));
+  destPicker = placePicker({
+    locations: locs,
+    selectedId: toId,
+    placeholder: "Choose a place…",
+    allowNone: true,
+    noneLabel: destCrossHome ? "No place yet in that home" : "No place yet (adhoc)",
+    showHomeName: destCrossHome,
+  });
+  fill(destPickerSlot, destPicker.element);
+}
+
 async function doMove() {
   err.hidden = true;
-  const destId = destPicker.getId();
   try {
     if (!selected.size) throw new Error("Please tick the items you want to move.");
-    if (!destId) throw new Error("Please choose where the items should go.");
-    const moving = items.filter((i) => selected.has(i.id) && i.location_id !== destId);
-    if (!moving.length) throw new Error(`These items are already in ${placeName(destId)}.`);
+    if (!destPicker.hasChoice()) throw new Error("Please choose where the items should go.");
+    const destNone = destPicker.isNone();
+    const destId = destPicker.getId();
+    const moving = items.filter((i) => {
+      if (!selected.has(i.id)) return false;
+      if (destNone) return true;
+      return i.location_id !== destId;
+    });
+    if (!moving.length) {
+      if (!destNone && destId && movingItemsAlreadyThere(destId)) {
+        throw new Error(`These items are already in ${placeName(destId)}.`);
+      }
+      throw new Error("Nothing would change with this move.");
+    }
 
+    const destText = destinationLabel();
     const from = picked
       ? ""
       : sourceUnplaced
         ? " (currently without a place)"
         : ` from ${placeName(sourceId)}${recursive ? " (and everything inside it)" : ""}`;
-    if (!(await confirmSheet(`Move ${plural(moving.length, "item")}${from} to ${placeName(destId)}?`, { confirmLabel: "Yes, move them" }))) return;
+    if (!(await confirmSheet(`Move ${plural(moving.length, "item")}${from} to ${destText}?`, { confirmLabel: "Yes, move them" }))) return;
 
     setMoveButtonsDisabled(true);
-    const moved = await api.items.move({ item_ids: moving.map((i) => i.id), location_id: destId });
-    showDone(destId, moved.length);
+    const body = {
+      item_ids: moving.map((i) => i.id),
+      location_id: destNone ? null : destId,
+    };
+    if (destNone) body.home_id = destCrossHome ? destHomeId : getActiveHomeId();
+    const moved = await api.items.move(body);
+    showDone(destNone ? null : destId, moved.length, destText);
   } catch (ex) {
     err.show(ex.message);
     renderAction();
   }
 }
 
-function showDone(destId, count) {
+function showDone(destId, count, destText) {
   tearDownDock();
   fill(main, 
     h("div", { class: "card success" },
       h("h2", {}, `Moved ${plural(count, "item")}`),
-      h("p", {}, `They are now in ${placeName(destId)}.`)),
+      h("p", {}, `They are now in ${destText}.`)),
     h("div", { class: "actions" },
-      button(`Go to ${byId.get(destId).name}`, { href: `location.html?id=${destId}`, primary: true, iconName: "box" }),
+      destId
+        ? button(`Go to ${byId.get(destId)?.name || "that place"}`, { href: `location.html?id=${destId}`, primary: true, iconName: "box" })
+        : button("See all items", { href: "items.html", primary: true, iconName: "list" }),
       button("Move more items", { href: "bulk-move.html", iconName: "list" })),
   );
   window.scrollTo({ top: 0 });
 }
 
 // ---------- page ----------
+function destSection(title = "Where should they go?") {
+  return [
+    h("h2", { class: "section-title" }, title),
+    h(
+      "div",
+      { class: "field" },
+      h("div", { class: "label" }, "Destination"),
+      pillGroup(
+        [
+          { key: "here", label: "Within this home" },
+          { key: "other", label: "Move to another home" },
+        ],
+        destCrossHome ? "other" : "here",
+        (key) => {
+          destCrossHome = key === "other";
+          if (destCrossHome && homes.length) destHomeId = homes.find((h) => h.id !== getActiveHomeId())?.id || homes[0].id;
+          rebuildDestPicker();
+        },
+      ),
+      destCrossHome && homes.length > 1
+        ? pillGroup(
+            homes.map((home) => ({ key: String(home.id), label: home.name })),
+            String(destHomeId),
+            (key) => {
+              destHomeId = Number(key);
+              rebuildDestPicker();
+            },
+          )
+        : null,
+      destPickerSlot,
+    ),
+  ];
+}
+
 function renderPicked() {
   mountDock();
-  destPicker = placePicker({ locations, selectedId: toId, placeholder: "Choose a place…" });
+  rebuildDestPicker();
   fill(main,
     h("h2", { class: "section-title" }, "1. The items you chose"),
     actionBoxTop,
     listBox,
-    h("h2", { class: "section-title" }, "2. Where should they go?"),
-    destPicker.element,
+    destSection("2. Where should they go?"),
     err,
     h("div", { class: "bulk-move-dock-spacer", "aria-hidden": "true" }),
   );
@@ -240,7 +327,7 @@ function render() {
       loadItems();
     },
   });
-  destPicker = placePicker({ locations, selectedId: toId, placeholder: "Choose a place…" });
+  rebuildDestPicker();
 
   mountDock();
   fill(main, 
@@ -250,8 +337,7 @@ function render() {
     h("h2", { class: "section-title" }, "2. Tick the items to move"),
     actionBoxTop,
     listBox,
-    h("h2", { class: "section-title" }, "3. Where should they go?"),
-    destPicker.element,
+    destSection("3. Where should they go?"),
     err,
     h("div", { class: "bulk-move-dock-spacer", "aria-hidden": "true" }),
   );
@@ -261,9 +347,12 @@ function render() {
 
 async function load() {
   try {
-    locations = await api.locations.list();
+    homes = await loadHomes();
+    destHomeId = getActiveHomeId();
+    locations = await api.locations.list(homeScope());
+    allLocations = homes.length > 1 ? await api.locations.list() : locations;
     byId = new Map(locations.map((l) => [l.id, l]));
-    if (!locations.length) {
+    if (!locations.length && !picked) {
       tearDownDock();
       fill(main, emptyState("You need a room first.", button("Add a room", { href: "add.html?mode=room", primary: true, iconName: "plus" })));
       return;

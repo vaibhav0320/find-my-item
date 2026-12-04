@@ -196,9 +196,20 @@ export const api = {
   },
   // A plain link: the browser downloads the zip (database + photos).
   backupUrl: () => mediaUrl("/api/backup"),
+  homes: {
+    list: () => request("/api/homes"),
+    create: (body) => request("/api/homes", { method: "POST", body }),
+  },
   locations: {
     // parent: undefined -> all, "null" -> top-level rooms, number -> children
-    list: (parent) => request("/api/locations" + qs({ parent_id: parent })),
+    // or pass { parent_id, home_id }
+    list: (parentOrOpts) => {
+      const opts =
+        parentOrOpts !== null && typeof parentOrOpts === "object"
+          ? parentOrOpts
+          : { parent_id: parentOrOpts };
+      return request("/api/locations" + qs(opts));
+    },
     get: (id) => request(`/api/locations/${id}`),
     create: (body) => request("/api/locations", { method: "POST", body }),
     // Bring back a place under the code already printed on its label. body: { code, name, type?, hint? }
@@ -216,22 +227,25 @@ export const api = {
       request("/api/locations/next-code" + qs({ parent_id: parentId, position })),
     // positions: [{ id, unplaced?, floor_id, x, y, w, h, door_side, door_offset, doors?: [{ side, offset, width? }] }];
     // containers?: [{ id, unplaced?, x, y, w, h, rot }] (room-relative interior items). -> all rooms
-    saveMapLayout: (positions, containers = undefined) =>
-      request("/api/locations/map-layout", {
-        method: "PUT",
-        body: containers ? { positions, containers } : { positions },
-      }),
+    saveMapLayout: (positions, containers = undefined, home_id = undefined) =>
+      request(
+        "/api/locations/map-layout" + qs({ home_id }),
+        {
+          method: "PUT",
+          body: containers ? { positions, containers } : { positions },
+        },
+      ),
   },
   floors: {
     // -> [{ id, name, level, stairs_x, stairs_y, stairs: [{ x, y, direction }] }] sorted bottom to top
-    list: () => request("/api/floors"),
-    create: (body) => request("/api/floors", { method: "POST", body }),
+    list: (opts = {}) => request("/api/floors" + qs(opts)),
+    create: (body, home_id) => request("/api/floors" + qs({ home_id }), { method: "POST", body }),
     // body: any of { name, level, stairs_x, stairs_y, stairs: [{ x, y, direction }] }
     update: (id, body) => request(`/api/floors/${id}`, { method: "PATCH", body }),
     remove: (id) => request(`/api/floors/${id}`, { method: "DELETE" }),
   },
   // -> { query, items, places, item_total, place_total }
-  search: (q) => request("/api/search" + qs({ q })),
+  search: (q, opts = {}) => request("/api/search" + qs({ q, ...opts })),
   items: {
     // opts: { ids: "3,5,8", location_id, unplaced: true, q, sort: "name"|"recent", limit }
     list: (opts = {}) => request("/api/items" + qs(opts)),

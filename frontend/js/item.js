@@ -1,8 +1,9 @@
-import { api, mediaUrl } from "./api.js?v=14";
-import { homeMinimap } from "./minimap.js?v=14";
+import { api, mediaUrl } from "./api.js?v=15";
+import { adoptHomeFromRecord } from "./homes.js?v=15";
+import { homeMinimap } from "./minimap.js?v=15";
 import {
   button, codeChip, confirmSheet, errorBox, fileButton, fill, formatItemPath, h, mountShell, openPhotoSheet, params, plural, showError, thumb,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const id = Number(params.get("id"));
 const { main } = mountShell({ title: "Loading…" });
@@ -65,10 +66,12 @@ function photoSection(item, err) {
 
 async function load() {
   try {
-    const [item, allLocations, floors] = await Promise.all([
-      api.items.get(id),
-      api.locations.list().catch(() => []),
-      api.floors.list().catch(() => []),
+    const item = await api.items.get(id);
+    adoptHomeFromRecord(item);
+    const scope = { home_id: item.home_id };
+    const [allLocations, floors] = await Promise.all([
+      api.locations.list(scope).catch(() => []),
+      api.floors.list(scope).catch(() => []),
     ]);
     const where = item.location_path || [];
     const hasPlace = Boolean(item.location_id && where.length);

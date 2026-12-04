@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import FRONTEND_DIR, settings
 from .database import init_db
-from .routers import auth, backup, floors, items, links, locations, photos, search
+from .routers import auth, backup, floors, homes, items, links, locations, photos, search
 from .routers import settings as app_settings
 from .services.auth import require_auth
 
@@ -38,6 +38,7 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
     protected = [Depends(require_auth)]
     application.include_router(auth.router)
     application.include_router(app_settings.router, dependencies=protected)
+    application.include_router(homes.router, dependencies=protected)
     application.include_router(locations.router, dependencies=protected)
     application.include_router(floors.router, dependencies=protected)
     application.include_router(items.router, dependencies=protected)
