@@ -5,10 +5,14 @@ __pycache__/
 .env
 .DS_Store
 
-backend/data/*
-!backend/data/.gitkeep
-backend/media/*
-!backend/media/.gitkeep
+# SQLite databases & uploaded photos (production, staging, local) — never commit
+backend/data/**
+!backend/data/README.md
+backend/media/**
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 
 scripts/e2e/node_modules/
 scripts/e2e/screenshots/
