@@ -1,11 +1,11 @@
 // Change the details of an existing item (?item=ID) or place (?place=ID).
 // Photos are changed on the item / place page itself; label codes and positions never change.
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
 import {
   CABINET_TYPES, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
   showError, stepper, submitWith, thumb,
-} from "./ui.js?v=14";
-import { placePicker } from "./placepicker.js?v=14";
+} from "./ui.js?v=15";
+import { placePicker } from "./placepicker.js?v=15";
 
 const itemId = Number(params.get("item")) || null;
 const placeId = Number(params.get("place")) || null;
@@ -19,7 +19,8 @@ const cancelButton = (href) => button("Cancel", { href });
 
 // ---------- item ----------
 async function editItem() {
-  const [item, locations] = await Promise.all([api.items.get(itemId), api.locations.list()]);
+  const item = await api.items.get(itemId);
+  const locations = await api.locations.list();
   const back = `item.html?id=${item.id}`;
   const hasPlace = Boolean(item.location_id && item.location_path?.length);
   mountShell({
@@ -40,6 +41,7 @@ async function editItem() {
     allowNone: true,
     selectNone: !hasPlace,
     noneLabel: "No specific place yet (adhoc)",
+    showHomeName: true,
   });
   const err = errorBox();
 
@@ -52,13 +54,15 @@ async function editItem() {
         onsubmit: (e) => submitWith(e, err, async () => {
           if (!name.value.trim()) throw new Error("Please type what the item is called.");
           if (!where.hasChoice()) throw new Error("Please choose where the item is kept.");
-          await api.items.update(item.id, {
+          const payload = {
             name: name.value.trim(),
             description: notes.value.trim() || null,
             quantity: qty.get(),
             tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
-            location_id: where.getId(),
-          });
+            location_id: where.isNone() ? null : where.getId(),
+          };
+          if (where.isNone()) payload.home_id = item.home_id;
+          await api.items.update(item.id, payload);
           location.href = back;
         }),
       },

@@ -1,7 +1,8 @@
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
+import { getActiveHomeId, homeScope } from "./homes.js?v=15";
 import {
-  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=14";
-import { placePicker } from "./placepicker.js?v=14";
+  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=15";
+import { placePicker } from "./placepicker.js?v=15";
 
 const startNoPlace = params.get("location_id") === "none";
 const presetId = !startNoPlace ? (Number(params.get("location_id")) || null) : null;
@@ -176,7 +177,8 @@ function render() {
 
         progress.textContent = `Saving ${plural(filled.length, "item")}…`;
         const created = await api.items.bulkCreate({
-          location_id: placeId,
+          location_id: picker.isNone() ? null : placeId,
+          home_id: picker.isNone() ? getActiveHomeId() : undefined,
           items: filled.map((r) => ({ name: r.name(), quantity: r.qty() })),
         });
 
@@ -206,7 +208,7 @@ function render() {
 
 async function load() {
   try {
-    locations = await api.locations.list();
+    locations = await api.locations.list(homeScope());
     byId = new Map(locations.map((l) => [l.id, l]));
     render();
   } catch (err) {

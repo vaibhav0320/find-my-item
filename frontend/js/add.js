@@ -1,7 +1,8 @@
-import { api } from "./api.js?v=14";
+import { api } from "./api.js?v=15";
+import { getActiveHomeId, homeScope } from "./homes.js?v=15";
 import {
   CABINET_TYPES, button, codeChip, errorBox, field, h, mountShell, params, photoPicker, pillGroup, showError,
-  stepper, submitWith, fill } from "./ui.js?v=14";
+  stepper, submitWith, fill } from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Add something", activeTab: "add" });
 
@@ -102,6 +103,7 @@ function itemForm() {
         quantity: qty.get(),
         tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
         location_id: usePlace && where ? Number(where.value) : null,
+        home_id: getActiveHomeId(),
       });
       await uploadPhotos(photos.getFiles(), (f) => api.items.uploadPhoto(item.id, f));
       location.href = item.location_id ? `location.html?id=${item.location_id}` : `item.html?id=${item.id}`;
@@ -187,6 +189,7 @@ function roomForm() {
       const created = await api.locations.create({
         name: name.value.trim(),
         code_prefix: prefix.value.trim() || null,
+        home_id: getActiveHomeId(),
       });
       await uploadPhotos(photo.getFiles(), (f) => api.locations.uploadPhoto(created.id, f));
       location.href = `location.html?id=${created.id}`;
@@ -227,9 +230,10 @@ function render() {
 
 async function load() {
   try {
-    locations = await api.locations.list();
+    locations = await api.locations.list(homeScope());
     byId = new Map(locations.map((l) => [l.id, l]));
     render();
   } catch (err) { showError(main, err, load); }
 }
 load();
+window.addEventListener("fmi-home-changed", () => load());

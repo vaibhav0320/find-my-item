@@ -3,7 +3,7 @@
 // Browsers only allow the camera on HTTPS or on http://localhost. On a phone using
 // http://<laptop-ip>:8080 the camera is blocked, so callers must offer a non-camera way too.
 // The servers can run in HTTPS mode (scripts/run_*.sh --https), which is what phones need.
-import { button, h } from "./ui.js?v=14";
+import { button, h } from "./ui.js?v=15";
 
 // The plain-HTTP "set up this phone" page served next to the secure site (scripts/serve_frontend.py).
 const SETUP_PORT = window.FMI_SETUP_PORT || 8081;

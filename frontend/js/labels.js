@@ -1,5 +1,6 @@
-import { api, mediaUrl } from "./api.js?v=14";
-import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=14";
+import { api, mediaUrl } from "./api.js?v=15";
+import { homeScope } from "./homes.js?v=15";
+import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=15";
 
 const singleId = Number(params.get("id")) || null;
 const { main } = mountShell({
@@ -94,7 +95,7 @@ function render() {
 
 async function load() {
   try {
-    locations = await api.locations.list();
+    locations = await api.locations.list(homeScope());
     byId = new Map(locations.map((l) => [l.id, l]));
     if (singleId && !byId.has(singleId)) throw new Error("We could not find that place.");
     render();
@@ -103,3 +104,4 @@ async function load() {
   }
 }
 load();
+window.addEventListener("fmi-home-changed", () => load());

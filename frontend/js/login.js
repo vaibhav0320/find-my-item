@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=14";
-import { looksLikeCode } from "./scanner.js?v=14";
+import { api } from "./api.js?v=15";
+import { looksLikeCode } from "./scanner.js?v=15";
 import {
   button, errorBox, fill, h, icon, mountShell, params, passwordField, showError, submitWith,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Sign in", hideTabs: true });
 

@@ -2,7 +2,8 @@ import json
 
 from sqlmodel import Session, col, func, select
 
-from ..models import Floor, Item, Location, Photo
+from ..models import Floor, Home, Item, Location, Photo
+from .homes import item_effective_home_id, location_home_id, root_home_id
 from ..schemas import ItemOut, LocationDetail, LocationOut, PhotoOut, RoomDoor
 from .photos import version
 from .qr import scan_url
@@ -29,7 +30,24 @@ def parse_room_doors(loc: Location) -> list[RoomDoor]:
     return []
 
 
+def _home_name(session: Session, home_id: int | None) -> str | None:
+    if home_id is None:
+        return None
+    home = session.get(Home, home_id)
+    return home.name if home else None
+
+
+def _location_home(session: Session, loc: Location) -> int | None:
+    hid = location_home_id(loc)
+    if hid is not None:
+        return hid
+    if loc.parent_id is not None:
+        return root_home_id(session, loc.id)
+    return None
+
+
 def _location_fields(session: Session, loc: Location) -> dict:
+    hid = _location_home(session, loc)
     child_count = session.exec(
         select(func.count()).select_from(Location).where(Location.parent_id == loc.id)
     ).one()
@@ -40,6 +58,8 @@ def _location_fields(session: Session, loc: Location) -> dict:
     ).one()
     return dict(
         id=loc.id,
+        home_id=hid,
+        home_name=_home_name(session, hid),
         name=loc.name,
         kind=loc.kind,
         parent_id=loc.parent_id,
@@ -98,7 +118,11 @@ def _floor_name_for_path(session: Session, path: list) -> str | None:
     root_loc = session.get(Location, path[0].id)
     if root_loc is None:
         return None
-    floors = session.exec(select(Floor).order_by(Floor.level, Floor.id)).all()
+    root_hid = _location_home(session, root_loc)
+    floors_q = select(Floor).order_by(Floor.level, Floor.id)
+    if root_hid is not None:
+        floors_q = floors_q.where(Floor.home_id == root_hid)
+    floors = session.exec(floors_q).all()
     if not floors:
         return "Ground floor"
     if root_loc.floor_id is not None:
@@ -116,8 +140,11 @@ def item_out(session: Session, item: Item) -> ItemOut:
         for p in rows
     ]
     path = path_for(session, item.location_id)
+    eff_home = item_effective_home_id(session, item)
     return ItemOut(
         id=item.id,
+        home_id=eff_home,
+        home_name=_home_name(session, eff_home) or "My home",
         name=item.name,
         description=item.description,
         quantity=item.quantity,

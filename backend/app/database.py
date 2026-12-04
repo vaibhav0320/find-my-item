@@ -85,6 +85,8 @@ def ensure_item_nullable_location(target_engine) -> None:
             conn.execute(text("ALTER TABLE item ALTER COLUMN location_id DROP NOT NULL"))
         return
 
+    item_cols = {c["name"] for c in inspector.get_columns("item")}
+    has_home_id = "home_id" in item_cols
     raw_conn = target_engine.raw_connection()
     try:
         cur = raw_conn.cursor()
@@ -97,6 +99,7 @@ def ensure_item_nullable_location(target_engine) -> None:
             """
             CREATE TABLE item__new (
                 id INTEGER NOT NULL PRIMARY KEY,
+                home_id INTEGER,
                 name VARCHAR NOT NULL,
                 description VARCHAR,
                 quantity INTEGER NOT NULL,
@@ -107,10 +110,11 @@ def ensure_item_nullable_location(target_engine) -> None:
             )
             """
         )
+        home_select = "home_id" if has_home_id else "NULL"
         cur.execute(
-            """
-            INSERT INTO item__new (id, name, description, quantity, tags, location_id, created_at, updated_at)
-            SELECT id, name, description, quantity, tags, location_id, created_at, updated_at FROM item
+            f"""
+            INSERT INTO item__new (id, home_id, name, description, quantity, tags, location_id, created_at, updated_at)
+            SELECT id, {home_select}, name, description, quantity, tags, location_id, created_at, updated_at FROM item
             """
         )
         cur.execute("DROP TABLE item")
@@ -127,6 +131,56 @@ def ensure_item_nullable_location(target_engine) -> None:
         raw_conn.close()
 
 
+def ensure_home_columns(target_engine) -> None:
+    """Add Home table and home_id columns; backfill existing rows into default home id=1."""
+    inspector = inspect(target_engine)
+    names = set(inspector.get_table_names())
+    with target_engine.begin() as conn:
+        if "home" not in names:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE home (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        name VARCHAR NOT NULL,
+                        created_at DATETIME NOT NULL
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text("INSERT INTO home (id, name, created_at) VALUES (1, 'My home', datetime('now'))")
+            )
+        else:
+            row = conn.execute(text("SELECT COUNT(*) FROM home")).scalar()
+            if row == 0:
+                conn.execute(
+                    text("INSERT INTO home (id, name, created_at) VALUES (1, 'My home', datetime('now'))")
+                )
+        if "location" in names:
+            existing = {col["name"] for col in inspector.get_columns("location")}
+            if "home_id" not in existing:
+                conn.execute(text("ALTER TABLE location ADD COLUMN home_id INTEGER"))
+                conn.execute(text("UPDATE location SET home_id = 1 WHERE home_id IS NULL"))
+        if "floor" in names:
+            existing = {col["name"] for col in inspector.get_columns("floor")}
+            if "home_id" not in existing:
+                conn.execute(text("ALTER TABLE floor ADD COLUMN home_id INTEGER"))
+                conn.execute(text("UPDATE floor SET home_id = 1 WHERE home_id IS NULL"))
+        if "item" in names:
+            existing = {col["name"] for col in inspector.get_columns("item")}
+            if "home_id" not in existing:
+                conn.execute(text("ALTER TABLE item ADD COLUMN home_id INTEGER"))
+                conn.execute(
+                    text(
+                        """
+                        UPDATE item SET home_id = 1
+                        WHERE home_id IS NULL
+                        """
+                    )
+                )
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (registers tables)
 
@@ -135,6 +189,7 @@ def init_db() -> None:
     ensure_floor_columns(engine)
     ensure_appconfig_columns(engine)
     ensure_item_nullable_location(engine)
+    ensure_home_columns(engine)
 
 
 def get_session() -> Iterator[Session]:

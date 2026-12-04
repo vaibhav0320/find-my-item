@@ -12,6 +12,14 @@ def _token() -> str:
     return uuid4().hex[:12]
 
 
+class Home(SQLModel, table=True):
+    """A property (city flat, beach house, ...). Floors, places, and unplaced items belong to one home."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    created_at: datetime = Field(default_factory=_now)
+
+
 class Location(SQLModel, table=True):
     """A room (kind="room") or anything inside a room (kind="container").
 
@@ -19,6 +27,7 @@ class Location(SQLModel, table=True):
     """
 
     id: int | None = Field(default=None, primary_key=True)
+    home_id: int | None = Field(default=None, foreign_key="home.id", index=True)
     name: str
     kind: str = Field(index=True)  # "room" | "container"
     parent_id: int | None = Field(default=None, foreign_key="location.id", index=True)
@@ -48,6 +57,7 @@ class Floor(SQLModel, table=True):
     """A level of the home (Ground floor, First floor, Terrace ...). Rooms live on one floor."""
 
     id: int | None = Field(default=None, primary_key=True)
+    home_id: int | None = Field(default=None, foreign_key="home.id", index=True)
     name: str
     level: int = Field(default=0, index=True)  # sort order: -1 basement, 0 ground, 1 first ...
     stairs_x: int | None = None  # optional stairs symbol on this floor's plan (first stair, synced)
@@ -57,6 +67,7 @@ class Floor(SQLModel, table=True):
 
 class Item(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
+    home_id: int | None = Field(default=None, foreign_key="home.id", index=True)  # when location_id is null (adhoc)
     name: str = Field(index=True)
     description: str | None = None
     quantity: int = 1

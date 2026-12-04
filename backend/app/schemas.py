@@ -24,6 +24,24 @@ def blank_to_none(value: str | None) -> str | None:
     return value or None
 
 
+# ---------- homes ----------
+
+
+class HomeOut(BaseModel):
+    id: int
+    name: str
+    created_at: datetime
+
+
+class HomeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return clean_name(value, "home name")
+
+
 class BreadcrumbEntry(BaseModel):
     id: int
     name: str
@@ -42,6 +60,7 @@ class PhotoOut(BaseModel):
 class LocationCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     parent_id: int | None = None  # None -> a new room
+    home_id: int | None = None  # required for new rooms when multiple homes exist
     type: str | None = Field(default=None, max_length=40)
     position: Position | None = None  # only used when the parent is a room
     hint: str | None = Field(default=None, max_length=200)
@@ -57,6 +76,7 @@ class LocationRestore(BaseModel):
     """Re-create a place under the code already printed on its label."""
 
     code: str = Field(min_length=1, max_length=40)
+    home_id: int | None = None  # which property to restore into (default: first home)
     name: str = Field(min_length=1, max_length=80)
     type: str | None = Field(default=None, max_length=40)
     hint: str | None = Field(default=None, max_length=200)
@@ -198,6 +218,8 @@ class FloorUpdate(BaseModel):
 
 class LocationOut(BaseModel):
     id: int
+    home_id: int | None = None
+    home_name: str | None = None
     name: str
     kind: str
     parent_id: int | None
@@ -242,6 +264,7 @@ class ItemCreate(BaseModel):
     quantity: int = Field(default=1, ge=1, le=100000)
     tags: list[str] = Field(default_factory=list)
     location_id: int | None = None
+    home_id: int | None = None  # unplaced items only
 
     @field_validator("name")
     @classmethod
@@ -273,6 +296,7 @@ class ItemBulkCreate(BaseModel):
     """Many new items for one place (or unplaced / adhoc when location_id is null). Saved all together or not at all."""
 
     location_id: int | None = None
+    home_id: int | None = None
     items: list[BulkItemIn] = Field(min_length=1, max_length=100)
 
 
@@ -281,6 +305,7 @@ class ItemMove(BaseModel):
 
     item_ids: list[int] = Field(min_length=1, max_length=500)
     location_id: int | None = None
+    home_id: int | None = None  # destination home for unplaced cross-home moves
 
 
 class ItemUpdate(BaseModel):
@@ -289,6 +314,7 @@ class ItemUpdate(BaseModel):
     quantity: int | None = Field(default=None, ge=1, le=100000)
     tags: list[str] | None = None
     location_id: int | None = None
+    home_id: int | None = None
 
     @field_validator("name")
     @classmethod
@@ -303,6 +329,8 @@ class ItemUpdate(BaseModel):
 
 class ItemOut(BaseModel):
     id: int
+    home_id: int
+    home_name: str
     name: str
     description: str | None
     quantity: int

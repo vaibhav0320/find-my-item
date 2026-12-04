@@ -1,8 +1,8 @@
 // "Choose a place" control: a list of every place PLUS (when the camera is usable) a button
 // that scans a place label. Used by the bulk add / bulk move screens.
-import { api } from "./api.js?v=14";
-import { button, h } from "./ui.js?v=14";
-import { cameraProblem, createScanner, parsePlaceToken, secureButtons } from "./scanner.js?v=14";
+import { api } from "./api.js?v=15";
+import { button, h } from "./ui.js?v=15";
+import { cameraProblem, createScanner, parsePlaceToken, secureButtons } from "./scanner.js?v=15";
 
 let activeScanner = null; // only one camera view may be open at a time
 
@@ -22,6 +22,7 @@ export function placePicker({
   noneLabel = "No specific place yet (adhoc)",
   selectNone = false,
   onChange = () => {},
+  showHomeName = false,
 }) {
   const byId = new Map(locations.map((l) => [l.id, l]));
   const fullName = (loc) => {
@@ -35,7 +36,10 @@ export function placePicker({
   if (allowNone) select.append(h("option", { value: NONE_PLACE_VALUE }, noneLabel));
   [...locations]
     .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
-    .forEach((loc) => select.append(h("option", { value: loc.id }, `${fullName(loc)}  (${loc.code})`)));
+    .forEach((loc) => {
+      const homeBit = showHomeName && loc.home_name ? `${loc.home_name} · ` : "";
+      select.append(h("option", { value: loc.id }, `${homeBit}${fullName(loc)}  (${loc.code})`));
+    });
   if (selectedId && byId.has(selectedId)) {
     select.value = String(selectedId);
   } else if (selectNone && allowNone) {
@@ -76,7 +80,22 @@ export function placePicker({
           if (!token) { status.textContent = "That code is not one of our place labels. Please try another."; return; }
           try {
             const place = await api.locations.byToken(token);
-            if (!byId.has(place.id)) throw new Error("That place is new. Please reload this page and try again.");
+            if (!byId.has(place.id)) {
+              const row = {
+                id: place.id,
+                name: place.name,
+                code: place.code,
+                parent_id: place.parent_id,
+                home_name: place.home_name,
+              };
+              byId.set(place.id, row);
+              locations.push(row);
+              const homeBit = showHomeName && row.home_name ? `${row.home_name} · ` : "";
+              const path = place.path?.length
+                ? place.path.map((p) => p.name).join(" › ")
+                : row.name;
+              select.append(h("option", { value: row.id }, `${homeBit}${path}  (${row.code})`));
+            }
             setId(place.id);
             status.textContent = `Scanned: ${fullName(byId.get(place.id))}`;
             scanner.stop();

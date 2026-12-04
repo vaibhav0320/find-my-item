@@ -1,8 +1,9 @@
-import { api } from "./api.js?v=14";
-import { homeMinimap } from "./minimap.js?v=14";
+import { api } from "./api.js?v=15";
+import { homeMinimap } from "./minimap.js?v=15";
+import { adoptHomeFromRecord, getActiveHomeId, loadHomes } from "./homes.js?v=15";
 import {
-  button, emptyState, fill, formatItemPath, h, icon, itemRow, locationTile, mountShell, params, plural, thumb,
-} from "./ui.js?v=14";
+  button, emptyState, fill, formatItemPath, h, icon, itemRow, locationTile, mountShell, params, pillGroup, plural, thumb,
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Search", activeTab: "search" });
 
@@ -13,6 +14,8 @@ let selectMode = false;
 let selected = new Set();
 let pinnedItem = null;
 let mapCache = null;
+let homeFilter = null; // null = all homes
+let homes = [];
 let mapEl = null;
 const pinSlot = h("div", { class: "pin-map-slot" });
 
@@ -25,13 +28,15 @@ function pinDetailsFor(item) {
   };
 }
 
-async function ensureMapCache() {
-  if (mapCache) return mapCache;
+async function ensureMapCache(homeId) {
+  const hid = homeId || getActiveHomeId();
+  if (mapCache && mapCache.homeId === hid) return mapCache;
+  const scope = { home_id: hid };
   const [locations, floors] = await Promise.all([
-    api.locations.list(),
-    api.floors.list().catch(() => []),
+    api.locations.list(scope),
+    api.floors.list(scope).catch(() => []),
   ]);
-  mapCache = { locations, floors };
+  mapCache = { homeId: hid, locations, floors };
   return mapCache;
 }
 
@@ -41,7 +46,8 @@ async function renderPinSlot(scrollToMap = false) {
     fill(pinSlot);
     return;
   }
-  const { locations, floors } = await ensureMapCache();
+  adoptHomeFromRecord(pinnedItem);
+  const { locations, floors } = await ensureMapCache(pinnedItem.home_id);
   if (!pinnedItem) return;
   const pinInfo = pinDetailsFor(pinnedItem);
   if (!mapEl) {
@@ -96,6 +102,10 @@ async function togglePinItem(item) {
     render();
     return;
   }
+  if (pinnedItem?.home_id !== item.home_id) {
+    mapCache = null;
+    mapEl = null;
+  }
   pinnedItem = item;
   render();
   await renderPinSlot(true);
@@ -106,6 +116,7 @@ const input = h("input", {
   autocomplete: "off", enterkeyhint: "search", "aria-label": "What are you looking for?",
 });
 const resultsBox = h("div", {});
+const filterBox = h("div", { class: "field", hidden: true });
 const selectToolbar = h("div", { class: "search-select-tools no-print" });
 const moveBarDock = h("div", { class: "bulk-move-bar bulk-move-bar-dock no-print", hidden: true });
 
@@ -145,7 +156,7 @@ async function run(raw, { updateUrl = true } = {}) {
     return;
   }
   try {
-    const found = await api.search(q);
+    const found = await api.search(q, homeFilter ? { home_id: homeFilter } : {});
     if (mine !== seq) return;
     result = found;
     selected = new Set([...selected].filter((id) => found.items.some((i) => i.id === id)));
@@ -327,6 +338,28 @@ function render() {
 }
 
 // ---------- page ----------
+async function paintHomeFilter() {
+  homes = await loadHomes();
+  if (homes.length <= 1) {
+    filterBox.hidden = true;
+    fill(filterBox);
+    return;
+  }
+  filterBox.hidden = false;
+  const pills = [{ key: "all", label: "All homes" }, ...homes.map((home) => ({ key: String(home.id), label: home.name }))];
+  const active = homeFilter ? String(homeFilter) : "all";
+  fill(
+    filterBox,
+    h("div", { class: "label" }, "Show results from"),
+    pillGroup(pills, active, (key) => {
+      homeFilter = key === "all" ? null : Number(key);
+      mapCache = null;
+      mapEl = null;
+      run(input.value);
+    }),
+  );
+}
+
 fill(main,
   h("form", {
     role: "search",
@@ -335,9 +368,11 @@ fill(main,
     h("div", { class: "field" }, h("label", { for: "q" }, "What are you looking for?"), input),
     h("div", { class: "actions" }, button("Search", { primary: true, iconName: "search", type: "submit" })),
   ),
+  filterBox,
   resultsBox,
 );
 
+paintHomeFilter();
 const start = params.get("q") || "";
 input.value = start;
 if (start) run(start, { updateUrl: false }); else { render(); input.focus(); }

@@ -1,8 +1,10 @@
 // Household Admin Panel (admin.html) — compact, icon-first controls for admins.
-import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=14";
+import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=15";
+import { loadHomes } from "./homes.js?v=15";
 import {
   button,
   errorBox,
+  field,
   fill,
   h,
   icon,
@@ -11,7 +13,7 @@ import {
   pillGroup,
   showError,
   submitWith,
-} from "./ui.js?v=14";
+} from "./ui.js?v=15";
 
 const { main } = mountShell({ title: "Admin", backHref: "index.html", activeTab: "home" });
 
@@ -288,6 +290,46 @@ function renderAdmin(initial, initialAuthStatus) {
             iconOnly: true,
           }),
         ),
+        paintAddHomeRow(),
+      ),
+    );
+  }
+
+  function paintAddHomeRow() {
+    const nameInput = h("input", {
+      type: "text",
+      placeholder: "For example: Beach house",
+      autocomplete: "off",
+      maxlength: "80",
+      "aria-label": "New home name",
+    });
+    const homeErr = errorBox();
+    return h(
+      "div",
+      { class: "admin-row admin-row-stack" },
+      h(
+        "div",
+        { class: "admin-row-info" },
+        icon("door", 20),
+        h("span", { class: "admin-row-label" }, "Add new home"),
+      ),
+      h(
+        "form",
+        {
+          class: "admin-inline-form",
+          onsubmit: (e) =>
+            submitWith(e, homeErr, async () => {
+              if (!nameInput.value.trim()) throw new Error("Please type a name for the home.");
+              await api.homes.create({ name: nameInput.value.trim() });
+              await loadHomes({ force: true });
+              nameInput.value = "";
+              savedNote.textContent = "New home added. Use the home switcher at the top of any page.";
+              savedNote.hidden = false;
+            }),
+        },
+        field("Home name", nameInput),
+        homeErr,
+        button("Add home", { type: "submit", primary: true, iconName: "plus" }),
       ),
     );
   }
