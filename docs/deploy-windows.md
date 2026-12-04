@@ -17,7 +17,7 @@ Replace `C:\find-my-item` with the folder where you put the project.
 | Web app | **8080** | The pages you tap on the phone |
 | Phone setup (HTTPS only) | **8081** | Plain HTTP page to install the home certificate on a phone |
 
-On Windows you start the API and the web app in **two separate terminals** (there is no `servers.sh` on Windows).
+On Windows you can use **`scripts\servers.ps1`** (like `servers.sh` on Mac/Linux) or start the API and web app in **two separate terminals**.
 
 ---
 
@@ -86,7 +86,26 @@ On home Wi‑Fi the default `FMI_AUTH_MODE=home_bypass` does not ask for a passw
 
 ## 3. Run every day (HTTP — quick start)
 
-### Terminal 1 — API
+### One command (recommended)
+
+```powershell
+cd C:\find-my-item
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 start
+```
+
+Stop, restart, HTTPS, status, and logs:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 stop
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 restart
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 start -Https
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 status
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 logs
+```
+
+(`reload` is the same as `restart`. Logs and PIDs live in `.run\`.)
+
+### Or: two terminals — API
 
 ```powershell
 cd C:\find-my-item\backend
@@ -165,7 +184,16 @@ Extra hostname or IP:
 
 ### 5.2 Start both servers with HTTPS
 
-**Terminal 1 — API**
+**One command:**
+
+```powershell
+cd C:\find-my-item
+powershell -ExecutionPolicy Bypass -File scripts\servers.ps1 start -Https
+```
+
+Certificates in `certs\` are created automatically on first start if missing (same as `make_cert.py`).
+
+**Or two terminals — API**
 
 ```powershell
 cd C:\find-my-item\backend
@@ -284,11 +312,13 @@ cd C:\find-my-item\backend
 
 ## 11. Optional: Git Bash / WSL
 
-If you install **Git for Windows** or **WSL**, you can use the same shell scripts as macOS/Linux:
+If you install **Git for Windows** or **WSL**, you can use the Bash scripts as on macOS/Linux:
 
 ```bash
 scripts/servers.sh start
 scripts/servers.sh start --https
 ```
+
+On native PowerShell, prefer `scripts\servers.ps1` (section 3).
 
 Paths and the venv still live under `C:\find-my-item` (or your WSL home if you clone inside WSL).
