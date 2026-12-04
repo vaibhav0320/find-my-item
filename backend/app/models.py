@@ -36,9 +36,10 @@ class Location(SQLModel, table=True):
     plan_y: int | None = None
     plan_w: int | None = None
     plan_h: int | None = None
+    plan_rot: int | None = None  # 0 | 90 | 180 | 270 (orientation for room interior items)
     door_side: str | None = None  # N | E | S | W (first door, synced with doors_json)
     door_offset: int | None = None  # grid units along that wall, where the door starts
-    doors_json: str | None = None  # JSON list of {"side": "N"|"E"|"S"|"W", "offset": int}
+    doors_json: str | None = None  # JSON list of {"side": "N"|"E"|"S"|"W", "offset": int, "width"?: int}
     qr_token: str = Field(default_factory=_token, unique=True)
     created_at: datetime = Field(default_factory=_now)
 
@@ -60,7 +61,7 @@ class Item(SQLModel, table=True):
     description: str | None = None
     quantity: int = 1
     tags: str = ""  # comma separated
-    location_id: int = Field(foreign_key="location.id", index=True)
+    location_id: int | None = Field(default=None, foreign_key="location.id", index=True)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 
@@ -72,3 +73,25 @@ class Photo(SQLModel, table=True):
     item_id: int = Field(foreign_key="item.id", index=True)
     file_path: str
     created_at: datetime = Field(default_factory=_now)
+
+
+class AuthConfig(SQLModel, table=True):
+    """Single-row household auth store (salted scrypt password hash + signing secret)."""
+
+    id: int | None = Field(default=1, primary_key=True)
+    password_salt: str | None = None
+    password_hash: str | None = None
+    secret_key: str
+    updated_at: datetime = Field(default_factory=_now)
+
+
+class AppConfig(SQLModel, table=True):
+    """Single-row household app settings store managed via the Admin panel."""
+
+    id: int | None = Field(default=1, primary_key=True)
+    map_max_zoom: float = Field(default=2.5)
+    photo_max_px: int = Field(default=1600)
+    photo_quality: int = Field(default=85)
+    updated_at: datetime = Field(default_factory=_now)
+
+

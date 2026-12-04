@@ -102,7 +102,7 @@ Files are limited to 20 MB. If an iPhone ever uploads HEIC directly it is reject
 
 ## QR labels
 
-Press **Print labels** on the Home page, choose a room / cabinet type and press **Print**. Loft cabinets print as
+Open **Admin** from the menu (☰), tap **Print labels**, choose a room / cabinet type and press **Print**. Loft cabinets print as
 extra-large labels. Scanning a label with any phone camera opens `http://<ip>:8000/l/<code>`
 (for example `/l/BED-1.1`; `https://` when the servers run in HTTPS mode), which redirects to that place's page.
 
@@ -171,6 +171,17 @@ When you own a domain, skip the home-made authority so phones need no setup at a
    certificates last 90 days: renew, then restart the two scripts. Reprint labels once (the address inside changes).
 
 The QR reader is [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0), vendored in `frontend/vendor/`.
+
+## Outside-home password & Cloud / Docker deployment
+
+- **On your home Wi-Fi (`FMI_AUTH_MODE=home_bypass`, the default):** no password is asked when opening the app on `localhost` or on your home network (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`), unless the connection comes in through a public tunnel or reverse proxy (`CF-Connecting-IP`, `X-Forwarded-For`, `Tailscale-Funnel-Request`, etc.).
+- **From the public internet:** visitors are sent to **Sign in** (`login.html`) and must enter your household password. Set or change the password right inside the app (**Home › Set outside-home password**), or set `FMI_AUTH_PASSWORD=...` in `backend/.env`. Until a password is set, public internet access stays locked (`403`) so nothing is ever exposed by accident.
+- **"Keep me signed in on this device"** remembers a phone or computer for 30 days (`FMI_SESSION_DAYS`) with a signed `HttpOnly` cookie + token; changing the password signs out old sessions everywhere.
+- **Deploying to a cloud provider or Docker service provider** (Render, Fly.io, Railway, Cloud Run, DigitalOcean, VPS):
+  ```bash
+  FMI_AUTH_PASSWORD="your-home-password" docker compose up -d --build
+  ```
+  `Dockerfile` sets `FMI_SERVE_FRONTEND=1` (serves both `frontend/` and `/api/*` on a single `${PORT:-8000}`), `FMI_AUTH_MODE=always` (so cloud internal `10.x` / `172.x` VPC networks never bypass the password), and stores both SQLite (`/data/app.db`) and photos (`/data/media`) in a single `/data` volume. If your home internet has a fixed public IP (or Tailscale IP), set `FMI_HOME_IPS=203.0.113.50/32` to skip the password from home even when hosted in the cloud.
 
 ## Cabinet codes
 

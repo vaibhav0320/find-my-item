@@ -14,7 +14,14 @@ def parse_room_doors(loc: Location) -> list[RoomDoor]:
         try:
             raw = json.loads(loc.doors_json)
             if isinstance(raw, list) and raw:
-                return [RoomDoor(side=d["side"], offset=int(d["offset"])) for d in raw]
+                return [
+                    RoomDoor(
+                        side=d["side"],
+                        offset=int(d["offset"]),
+                        width=(int(d["width"]) if d.get("width") is not None else None),
+                    )
+                    for d in raw
+                ]
         except Exception:
             pass
     if loc.door_side in ("N", "E", "S", "W") and loc.door_offset is not None:
@@ -46,6 +53,7 @@ def _location_fields(session: Session, loc: Location) -> dict:
         plan_y=loc.plan_y,
         plan_w=loc.plan_w,
         plan_h=loc.plan_h,
+        plan_rot=(loc.plan_rot if loc.plan_rot in (0, 90, 180, 270) else 0),
         door_side=loc.door_side,
         door_offset=loc.door_offset,
         doors=parse_room_doors(loc),

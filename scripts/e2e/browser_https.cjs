@@ -25,7 +25,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const get = (url, options = {}) =>
   new Promise((resolve, reject) => {
     const lib = url.startsWith("https") ? https : http;
-    lib.get(url, options, (res) => {
+    lib.get(url, { agent: false, ...options }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
@@ -118,7 +118,7 @@ const get = (url, options = {}) =>
     expect(loc.scan_url === `/l/${loc.code}`, "scan_url: " + loc.scan_url);
     expect(loc.qr_url && loc.scan_url, "urls missing");
     const hop = await get(`${API}${loc.scan_url}`, { ca: CA });
-    expect(hop.status === 302 && hop.headers.location.startsWith(`https://${HOST}:8080/location.html?id=7`), `redirect: ${hop.status} ${hop.headers.location}`);
+    expect(hop.status === 302 && hop.headers.location.startsWith(`${WEB}/location.html?id=7`), `redirect: ${hop.status} ${hop.headers.location}`);
   });
 
   await step("phone setup page (plain http) explains the steps and hands out only the public CA", async () => {

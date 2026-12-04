@@ -22,3 +22,5 @@
 - Background servers started from a tool call die when that call's shell exits: start them as their own
   background command (`block_until_ms: 0`) and test from a separate call.
 - `backend/tests/test_https.py` opens real local TLS sockets: under the Cursor sandbox run pytest with `all` permission.
+- Docker / Cloud PaaS: `Dockerfile` + `docker-compose.yml` + `.dockerignore` run non-root Python 3.13-slim on `${PORT:-8000}` with `FMI_SERVE_FRONTEND=1`, `FMI_AUTH_MODE=always`, and persistent `/data` volume (`app.db` + `media/`).
+- E2E note: in non-interactive shells, prepend `/opt/homebrew/bin` (or NVM node bin) to `PATH` before `scripts/e2e/run.sh`; never name a non-confirmation dialog `.sheet` (E2E's MutationObserver auto-clicks `.sheet`).

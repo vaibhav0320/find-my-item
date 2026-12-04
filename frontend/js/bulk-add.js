@@ -1,9 +1,10 @@
-import { api } from "./api.js?v=5";
+import { api } from "./api.js?v=14";
 import {
-  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=5";
-import { placePicker } from "./placepicker.js?v=5";
+  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=14";
+import { placePicker } from "./placepicker.js?v=14";
 
-const presetId = Number(params.get("location_id")) || null;
+const startNoPlace = params.get("location_id") === "none";
+const presetId = !startNoPlace ? (Number(params.get("location_id")) || null) : null;
 const { main } = mountShell({
   title: "Add many items",
   backHref: presetId ? `location.html?id=${presetId}` : "add.html",
@@ -126,13 +127,24 @@ function showDone(placeId, created, photoProblems) {
   fill(main, 
     h("div", { class: "card success" },
       h("h2", {}, `Saved ${plural(created.length, "item")}`),
-      h("p", {}, `They are now in ${placeName(placeId)}.`),
+      h(
+        "p",
+        {},
+        placeId
+          ? `They are now in ${placeName(placeId)}.`
+          : "They are saved without a place yet. You can find them anytime in Search or All items.",
+      ),
       photoProblems.length
         ? h("p", { class: "muted" }, `${plural(photoProblems.length, "photo")} could not be added: ${photoProblems[0]} You can add it from the item's page.`)
         : null),
     h("div", { class: "actions" },
-      button(`Go to ${byId.get(placeId).name}`, { href: `location.html?id=${placeId}`, primary: true, iconName: "box" }),
-      button("Add more items here", { href: `bulk-add.html?location_id=${placeId}`, iconName: "plus" })),
+      placeId
+        ? button(`Go to ${byId.get(placeId).name}`, { href: `location.html?id=${placeId}`, primary: true, iconName: "box" })
+        : button("See unplaced items", { href: "items.html?filter=unplaced", primary: true, iconName: "list" }),
+      button(placeId ? "Add more items here" : "Add more adhoc items", {
+        href: `bulk-add.html?location_id=${placeId ?? "none"}`,
+        iconName: "plus",
+      })),
   );
   window.scrollTo({ top: 0 });
 }
@@ -140,7 +152,14 @@ function showDone(placeId, created, photoProblems) {
 function render() {
   const err = errorBox();
   const progress = h("div", { class: "help", role: "status", "aria-live": "polite" });
-  picker = placePicker({ locations, selectedId: presetId, placeholder: "Choose a place…" });
+  picker = placePicker({
+    locations,
+    selectedId: presetId,
+    placeholder: locations.length && !startNoPlace && !presetId ? "Choose a place…" : null,
+    allowNone: true,
+    selectNone: startNoPlace || !locations.length,
+    noneLabel: "No specific place yet (adhoc items)",
+  });
   list = h("div", { class: "bulk-list" });
   rows = [];
   addRow();
@@ -148,8 +167,8 @@ function render() {
   fill(main, 
     h("form", {
       onsubmit: (e) => submitWith(e, err, async () => {
+        if (!picker.hasChoice()) throw new Error("Please choose where these items are going.");
         const placeId = picker.getId();
-        if (!placeId) throw new Error("Please choose where these items are going.");
         const filled = rows.filter((r) => r.name() || r.file());
         if (!filled.length) throw new Error("Please type at least one item.");
         const nameless = filled.find((r) => !r.name());
@@ -189,10 +208,6 @@ async function load() {
   try {
     locations = await api.locations.list();
     byId = new Map(locations.map((l) => [l.id, l]));
-    if (!locations.length) {
-      fill(main, emptyState("You need a room first.", button("Add a room", { href: "add.html?mode=room", primary: true, iconName: "plus" })));
-      return;
-    }
     render();
   } catch (err) {
     showError(main, err, load);

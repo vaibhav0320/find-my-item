@@ -10,6 +10,11 @@ STAIRS_W = 3
 STAIRS_H = 4
 
 
+def stair_dims(rot: int = 0) -> tuple[int, int]:
+    """Staircase footprint is 3x4 when oriented N/S (0°/180°) and 4x3 when oriented E/W (90°/270°)."""
+    return (STAIRS_H, STAIRS_W) if rot in (90, 270) else (STAIRS_W, STAIRS_H)
+
+
 def effective_door_len(wall_length: int) -> int:
     """Standard doors are 3 units wide so they stand out clearly, or 2 units on a 2-unit wall."""
     return min(DOOR_LEN, max(1, wall_length))

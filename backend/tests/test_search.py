@@ -118,3 +118,25 @@ def test_items_can_be_fetched_by_id_list(client, home):
     assert sorted(i["id"] for i in res) == sorted(wanted)
     assert client.get("/api/items", params={"ids": "1,x"}).status_code == 422
     assert client.get("/api/items", params={"ids": "9999"}).json() == []
+
+
+def test_adhoc_items_without_place_are_searchable(client, home):
+    res = client.post(
+        "/api/items",
+        json={
+            "name": "Travel passport",
+            "description": "Navy holder on hallway counter",
+            "tags": ["documents", "travel"],
+            "location_id": None,
+        },
+    )
+    assert res.status_code == 201
+
+    by_name = find(client, "passport")["items"]
+    assert [i["name"] for i in by_name] == ["Travel passport"]
+    assert by_name[0]["location_id"] is None and by_name[0]["location_path"] == []
+
+    assert names(find(client, "navy holder")["items"]) == ["Travel passport"]
+    assert names(find(client, "documents")["items"]) == ["Travel passport"]
+    assert names(find(client, "adhoc")["items"]) == ["Travel passport"]
+    assert names(find(client, "passport loft")["items"]) == []

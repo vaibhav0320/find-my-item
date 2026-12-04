@@ -7,7 +7,7 @@ from sqlmodel import Session, col, func, or_, select
 from ..database import get_session
 from ..models import Item, Location, Photo
 from ..schemas import ItemBulkCreate, ItemCreate, ItemMove, ItemOut, ItemUpdate
-from ..services.photos import delete_files, save_upload
+from ..services.photos import delete_files, get_photo_settings, save_upload
 from ..services.serialize import item_out, join_tags
 
 router = APIRouter(prefix="/api/items", tags=["items"])
@@ -30,6 +30,7 @@ def _require_location(session: Session, location_id: int) -> None:
 @router.get("", response_model=list[ItemOut])
 def list_items(
     location_id: int | None = None,
+    unplaced: bool = Query(default=False, description="Only items without an assigned place"),
     q: str | None = None,
     ids: str | None = Query(default=None, description="Comma separated item ids, e.g. 3,5,8"),
     sort: Literal["name", "recent"] = "name",
@@ -37,7 +38,9 @@ def list_items(
     session: Session = Depends(get_session),
 ):
     query = select(Item)
-    if location_id is not None:
+    if unplaced:
+        query = query.where(col(Item.location_id).is_(None))
+    elif location_id is not None:
         query = query.where(Item.location_id == location_id)
     if ids is not None:
         try:
@@ -66,7 +69,8 @@ def list_items(
 
 @router.post("", response_model=ItemOut, status_code=201)
 def create_item(body: ItemCreate, session: Session = Depends(get_session)):
-    _require_location(session, body.location_id)
+    if body.location_id is not None:
+        _require_location(session, body.location_id)
     item = Item(
         name=body.name.strip(),
         description=body.description,
@@ -82,8 +86,9 @@ def create_item(body: ItemCreate, session: Session = Depends(get_session)):
 
 @router.post("/bulk", response_model=list[ItemOut], status_code=201)
 def bulk_create_items(body: ItemBulkCreate, session: Session = Depends(get_session)):
-    """Create many items in one place in a single transaction. Result order = request order."""
-    _require_location(session, body.location_id)
+    """Create many items in one place (or unplaced / adhoc) in a single transaction. Result order = request order."""
+    if body.location_id is not None:
+        _require_location(session, body.location_id)
     items = [
         Item(
             name=row.name,
@@ -103,8 +108,9 @@ def bulk_create_items(body: ItemBulkCreate, session: Session = Depends(get_sessi
 
 @router.post("/move", response_model=list[ItemOut])
 def move_items(body: ItemMove, session: Session = Depends(get_session)):
-    """Move many items to one place. If any item is missing, nothing moves."""
-    _require_location(session, body.location_id)
+    """Move many items to one place (or clear their place). If any item is missing, nothing moves."""
+    if body.location_id is not None:
+        _require_location(session, body.location_id)
     ids = list(dict.fromkeys(body.item_ids))  # drop duplicates, keep order
     found = {
         i.id: i for i in session.exec(select(Item).where(col(Item.id).in_(ids))).all()
@@ -134,9 +140,7 @@ def update_item(item_id: int, body: ItemUpdate, session: Session = Depends(get_s
     for required in ("name", "quantity"):  # these can be changed but never emptied
         if required in changes and changes[required] is None:
             raise HTTPException(422, f"An item must have its {required} filled in.")
-    if "location_id" in changes:
-        if changes["location_id"] is None:
-            raise HTTPException(422, "An item must live somewhere.")
+    if "location_id" in changes and changes["location_id"] is not None:
         _require_location(session, changes["location_id"])
     if "tags" in changes:
         changes["tags"] = join_tags(changes["tags"] or [])
@@ -161,7 +165,8 @@ def add_item_photo(
     ).one()
     if count >= MAX_PHOTOS_PER_ITEM:
         raise HTTPException(409, f"An item can have up to {MAX_PHOTOS_PER_ITEM} photos.")
-    rel = save_upload(file, "items", str(item.id))
+    max_px, quality = get_photo_settings(session)
+    rel = save_upload(file, "items", str(item.id), max_px=max_px, quality=quality)
     session.add(Photo(item_id=item.id, file_path=rel))
     session.commit()
     return item_out(session, item)

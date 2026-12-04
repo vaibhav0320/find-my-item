@@ -114,3 +114,28 @@ def test_bulk_routes_do_not_clash_with_item_routes(client):
     a = make_item(client, "Blanket", bed["id"])
     assert client.get(f"/api/items/{a['id']}").status_code == 200
     assert client.get("/api/items/bulk").status_code in (404, 405, 422)
+
+
+def test_bulk_create_and_move_adhoc_items(client):
+    res = client.post(
+        "/api/items/bulk",
+        json={
+            "location_id": None,
+            "items": [
+                {"name": "Spare charger", "quantity": 2},
+                {"name": "Sunglasses"},
+            ],
+        },
+    )
+    assert res.status_code == 201, res.text
+    created = res.json()
+    assert [i["name"] for i in created] == ["Spare charger", "Sunglasses"]
+    assert all(i["location_id"] is None and i["location_path"] == [] for i in created)
+
+    bed = make_loc(client, "Bedroom")
+    moved = client.post(
+        "/api/items/move",
+        json={"item_ids": [i["id"] for i in created], "location_id": bed["id"]},
+    )
+    assert moved.status_code == 200
+    assert all(i["location_id"] == bed["id"] for i in moved.json())

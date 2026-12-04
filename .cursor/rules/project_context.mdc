@@ -15,7 +15,8 @@ alwaysApply: true
 - Frontend gotchas (each caused a real bug): never call raw `el.replaceChildren(...)` (prints "null", no array
   flattening) - use `fill(el, ...)`; printable labels use `.print-label` (not `.label`, which styles form headings);
   keep the global `[hidden]{display:none !important}`; after frontend changes run `scripts/e2e/run.sh`.
-- Never use native `confirm()`/`alert` for confirmations: use `confirmSheet()` from `ui.js` (e2e presses it automatically).
+- Never use native `confirm()`/`alert` for confirmations: use `confirmSheet()` from `ui.js` (e2e presses it automatically; never put `.sheet` on non-confirm modals because e2e's MutationObserver auto-clicks `.sheet` buttons).
+- Authentication & image/download URLs: all data/photo/QR/backup API routes use `Depends(require_auth)` (`services/auth.py`). In the frontend, always build API image/download URLs with `mediaUrl(path)` from `js/api.js` (not raw `API_BASE + path`) so cross-origin fallback tokens work alongside the `fmi_session` cookie. `FMI_AUTH_MODE=home_bypass` is for home LAN; cloud/Docker uses `FMI_AUTH_MODE=always` + `FMI_SERVE_FRONTEND=1`.
 - Every page needs `viewport-fit=cover`; keep fixed bars padded with `env(safe-area-inset-*)`.
 - Text size is a class on `<html>` (`text-large` / `text-xlarge`); size everything in `rem`, never fixed px (except the
   tab captions and the "A" buttons), and keep those rules inside `@media screen`. Check no horizontal scroll at 390px.

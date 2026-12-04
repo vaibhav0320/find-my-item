@@ -1,22 +1,144 @@
 // The only place that knows where the backend lives.
-// Default: same machine/host that served this page, port 8000 (works from a phone on the LAN).
-// Override by setting window.FMI_API_BASE before this module loads (see js/config.js).
-export const API_BASE =
-  window.FMI_API_BASE || `${location.protocol}//${location.hostname}:8000`;
+// - Two-server laptop / home mode (:8080 frontend): talks to port 8000 on the same host.
+// - Single-port Docker / cloud PaaS / reverse proxy (:80, :443, etc.): same origin ("").
+// - Override explicitly via window.FMI_API_BASE before this module loads (see js/config.js).
+function resolveApiBase() {
+  if (window.FMI_API_BASE !== undefined) return window.FMI_API_BASE;
+  if (location.port === "8080") return `${location.protocol}//${location.hostname}:8000`;
+  return "";
+}
 
-async function request(path, { method = "GET", body } = {}) {
+export const API_BASE = resolveApiBase();
+
+const TOKEN_KEY = "fmi_auth_token";
+
+export function getAuthToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode: HttpOnly cookie still carries the session on same-site origins */
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken("");
+}
+
+const APP_SETTINGS_KEY = "fmi_app_settings";
+export const DEFAULT_APP_SETTINGS = Object.freeze({
+  map_max_zoom: 2.5,
+  photo_max_px: 1600,
+  photo_quality: 85,
+});
+let settingsInflight = null;
+
+function sanitizeAppSettings(raw) {
+  const num = Number(raw?.map_max_zoom);
+  const zoom = Number.isFinite(num)
+    ? Math.min(4.0, Math.max(1.0, Math.round(num * 100) / 100))
+    : DEFAULT_APP_SETTINGS.map_max_zoom;
+  const pxNum = Number(raw?.photo_max_px);
+  const photoMaxPx = Number.isFinite(pxNum)
+    ? Math.min(2400, Math.max(600, Math.round(pxNum)))
+    : DEFAULT_APP_SETTINGS.photo_max_px;
+  const qNum = Number(raw?.photo_quality);
+  const photoQuality = Number.isFinite(qNum)
+    ? Math.min(95, Math.max(50, Math.round(qNum)))
+    : DEFAULT_APP_SETTINGS.photo_quality;
+  return {
+    map_max_zoom: zoom,
+    photo_max_px: photoMaxPx,
+    photo_quality: photoQuality,
+  };
+}
+
+export function getCachedAppSettings() {
+  try {
+    const raw = localStorage.getItem(APP_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_APP_SETTINGS };
+    return sanitizeAppSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_APP_SETTINGS };
+  }
+}
+
+export function saveCachedAppSettings(raw) {
+  const clean = sanitizeAppSettings(raw);
+  try {
+    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(clean));
+  } catch {
+    /* private mode */
+  }
+  return clean;
+}
+
+export async function loadAppSettings({ force = false } = {}) {
+  if (!force && settingsInflight) return settingsInflight;
+  settingsInflight = request("/api/settings")
+    .then((out) => saveCachedAppSettings(out))
+    .catch(() => getCachedAppSettings())
+    .finally(() => {
+      settingsInflight = null;
+    });
+  return settingsInflight;
+}
+
+// Builds a full URL for <img> tags and file downloads, attaching the fallback session token
+// when signed in from outside home so cross-origin browsers (e.g. Safari ITP) load photos too.
+export function mediaUrl(path) {
+  if (!path) return "";
+  const token = getAuthToken();
+  if (!token) return API_BASE + path;
+  const sep = path.includes("?") ? "&" : "?";
+  return `${API_BASE}${path}${sep}auth=${encodeURIComponent(token)}`;
+}
+
+function isLoginPage() {
+  return /(?:^|\/)login\.html$/i.test(location.pathname);
+}
+
+function redirectToLogin() {
+  clearAuthToken();
+  if (isLoginPage()) return;
+  const page = (location.pathname.split("/").pop() || "index.html") + location.search;
+  location.replace(`login.html?next=${encodeURIComponent(page)}`);
+}
+
+async function request(path, { method = "GET", body, redirectOnAuth = true } = {}) {
   const isForm = body instanceof FormData; // the browser sets the multipart header itself
+  const headers = {};
+  if (body && !isForm) headers["Content-Type"] = "application/json";
+  const token = getAuthToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
   let res;
   try {
     res = await fetch(API_BASE + path, {
       method,
-      headers: body && !isForm ? { "Content-Type": "application/json" } : undefined,
+      credentials: "include",
+      headers: Object.keys(headers).length ? headers : undefined,
       body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
     });
   } catch {
     throw new Error("Cannot reach the home server. Please check that it is switched on.");
   }
   if (!res.ok) {
+    const isAuthEndpoint = path.startsWith("/api/auth/");
+    if (redirectOnAuth && !isAuthEndpoint && (res.status === 401 || res.status === 403)) {
+      if (!isLoginPage()) {
+        redirectToLogin();
+        return new Promise(() => {}); // wait quietly while the browser opens login.html
+      }
+    }
     const err = await res.json().catch(() => ({}));
     const detail = typeof err.detail === "string" ? err.detail : null;
     throw new Error(detail || "Something went wrong. Please check what you typed and try again.");
@@ -36,9 +158,44 @@ const qs = (params) => {
 };
 
 export const api = {
-  health: () => request("/api/health"),
+  health: () => request("/api/health", { redirectOnAuth: false }),
+  settings: {
+    get: () => loadAppSettings({ force: true }),
+    update: async (body) => {
+      const out = await request("/api/settings", { method: "PATCH", body });
+      return saveCachedAppSettings(out);
+    },
+  },
+  auth: {
+    status: () => request("/api/auth/status", { redirectOnAuth: false }),
+    login: async ({ password, remember = true }) => {
+      const out = await request("/api/auth/login", {
+        method: "POST",
+        body: { password, remember },
+        redirectOnAuth: false,
+      });
+      if (out?.token) setAuthToken(out.token);
+      return out;
+    },
+    logout: async () => {
+      try {
+        await request("/api/auth/logout", { method: "POST", redirectOnAuth: false });
+      } finally {
+        clearAuthToken();
+      }
+    },
+    setPassword: async ({ current_password = null, new_password }) => {
+      const out = await request("/api/auth/password", {
+        method: "PUT",
+        body: { current_password, new_password },
+        redirectOnAuth: false,
+      });
+      if (out?.token) setAuthToken(out.token);
+      return out;
+    },
+  },
   // A plain link: the browser downloads the zip (database + photos).
-  backupUrl: () => API_BASE + "/api/backup",
+  backupUrl: () => mediaUrl("/api/backup"),
   locations: {
     // parent: undefined -> all, "null" -> top-level rooms, number -> children
     list: (parent) => request("/api/locations" + qs({ parent_id: parent })),
@@ -57,9 +214,13 @@ export const api = {
     byCode: (code) => request(`/api/locations/by-code/${encodeURIComponent(code.trim())}`),
     nextCode: (parentId, position) =>
       request("/api/locations/next-code" + qs({ parent_id: parentId, position })),
-    // positions: [{ id, unplaced?, floor_id, x, y, w, h, door_side, door_offset, doors?: [{ side, offset }] }]; x,y,w,h all null = automatic. -> all rooms
-    saveMapLayout: (positions) =>
-      request("/api/locations/map-layout", { method: "PUT", body: { positions } }),
+    // positions: [{ id, unplaced?, floor_id, x, y, w, h, door_side, door_offset, doors?: [{ side, offset, width? }] }];
+    // containers?: [{ id, unplaced?, x, y, w, h, rot }] (room-relative interior items). -> all rooms
+    saveMapLayout: (positions, containers = undefined) =>
+      request("/api/locations/map-layout", {
+        method: "PUT",
+        body: containers ? { positions, containers } : { positions },
+      }),
   },
   floors: {
     // -> [{ id, name, level, stairs_x, stairs_y, stairs: [{ x, y, direction }] }] sorted bottom to top
@@ -72,7 +233,7 @@ export const api = {
   // -> { query, items, places, item_total, place_total }
   search: (q) => request("/api/search" + qs({ q })),
   items: {
-    // opts: { ids: "3,5,8", location_id, q, sort: "name"|"recent", limit }
+    // opts: { ids: "3,5,8", location_id, unplaced: true, q, sort: "name"|"recent", limit }
     list: (opts = {}) => request("/api/items" + qs(opts)),
     get: (id) => request(`/api/items/${id}`),
     create: (body) => request("/api/items", { method: "POST", body }),

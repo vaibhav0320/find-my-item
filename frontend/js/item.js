@@ -1,24 +1,29 @@
-import { api, API_BASE } from "./api.js?v=5";
-import { homeMinimap } from "./minimap.js?v=5";
+import { api, mediaUrl } from "./api.js?v=14";
+import { homeMinimap } from "./minimap.js?v=14";
 import {
-  button, codeChip, confirmSheet, fileButton, fill, formatItemPath, h, mountShell, openPhotoSheet, params, plural, showError, thumb,
-} from "./ui.js?v=5";
+  button, codeChip, confirmSheet, errorBox, fileButton, fill, formatItemPath, h, mountShell, openPhotoSheet, params, plural, showError, thumb,
+} from "./ui.js?v=14";
 
 const id = Number(params.get("id"));
 const { main } = mountShell({ title: "Loading…" });
 
-function photoSection(item) {
+function photoSection(item, err) {
   const uploadFiles = async (files) => {
     try {
       for (const file of files) await api.items.uploadPhoto(item.id, file);
-    } catch (err) {
-      alert(err.message);
+      load();
+    } catch (ex) {
+      err.show(ex.message || String(ex));
     }
-    load();
   };
   const removePhoto = async (photoId) => {
     if (!(await confirmSheet("Remove this photo?", { confirmLabel: "Remove photo", danger: true }))) return;
-    try { await api.photos.remove(photoId); load(); } catch (err) { alert(err.message); }
+    try {
+      await api.photos.remove(photoId);
+      load();
+    } catch (ex) {
+      err.show(ex.message || String(ex));
+    }
   };
   const tiles = item.photos.map((p) =>
     h(
@@ -32,13 +37,13 @@ function photoSection(item) {
           "aria-label": "View or edit this photo",
           title: "Tap to view or edit photo",
           onclick: () =>
-            openPhotoSheet(API_BASE + p.url, `Photo of ${item.name}`, {
+            openPhotoSheet(mediaUrl(p.url), `Photo of ${item.name}`, {
               changeLabel: "Add photo",
               onChangeFile: uploadFiles,
               onRemove: () => removePhoto(p.id),
             }),
         },
-        h("img", { src: API_BASE + p.thumb_url, alt: `Photo of ${item.name}`, width: 80, height: 80, loading: "lazy" }),
+        h("img", { src: mediaUrl(p.thumb_url), alt: `Photo of ${item.name}`, width: 80, height: 80, loading: "lazy" }),
       ),
     ),
   );
@@ -65,24 +70,28 @@ async function load() {
       api.locations.list().catch(() => []),
       api.floors.list().catch(() => []),
     ]);
-    const where = item.location_path;
-    const last = where[where.length - 1];
+    const where = item.location_path || [];
+    const hasPlace = Boolean(item.location_id && where.length);
+    const last = hasPlace ? where[where.length - 1] : null;
     mountShell({
       title: item.name,
-      backHref: `location.html?id=${item.location_id}`,
-      crumbs: where,
+      backHref: hasPlace ? `location.html?id=${item.location_id}` : "items.html",
+      crumbs: hasPlace ? where : [{ name: "All items", href: "items.html" }, { name: item.name }],
     });
+
+    const err = errorBox();
 
     const uploadItemPhotos = async (files) => {
       try {
         for (const file of files) await api.items.uploadPhoto(item.id, file);
-      } catch (err) {
-        alert(err.message);
+        load();
+      } catch (ex) {
+        err.show(ex.message || String(ex));
       }
-      load();
     };
 
-    fill(main, 
+    fill(main,
+      err,
       h(
         "div",
         { class: "card detail-card" },
@@ -99,7 +108,12 @@ async function load() {
             onRemove: item.photos[0]
               ? async () => {
                   if (!(await confirmSheet("Remove this photo?", { confirmLabel: "Remove photo", danger: true }))) return;
-                  try { await api.photos.remove(item.photos[0].id); load(); } catch (err) { alert(err.message); }
+                  try {
+                    await api.photos.remove(item.photos[0].id);
+                    load();
+                  } catch (ex) {
+                    err.show(ex.message || String(ex));
+                  }
                 }
               : null,
           }),
@@ -110,21 +124,35 @@ async function load() {
             h(
               "div",
               { class: "muted small" },
-              `${plural(item.quantity, "item")} · Kept in ${last.name}`,
+              hasPlace
+                ? `${plural(item.quantity, "item")} · Kept in ${last.name}`
+                : `${plural(item.quantity, "item")} · No place assigned yet`,
             ),
             h("div", { class: "muted small" }, item.has_photo ? "Tap photo to view or edit" : "Tap icon to add a photo"),
           ),
-          codeChip(last.code),
+          hasPlace ? codeChip(last.code) : h("span", { class: "code-chip pos-adhoc" }, "No place"),
         ),
         h("h2", {}, "Where to find it"),
-        h("p", { class: "where-path" }, formatItemPath(item)),
-        button(`Go to ${last.name} (${last.code})`, { href: `location.html?id=${last.id}`, primary: true, iconName: "box" }),
+        hasPlace
+          ? [
+              h("p", { class: "where-path" }, formatItemPath(item)),
+              button(`Go to ${last.name} (${last.code})`, { href: `location.html?id=${last.id}`, primary: true, iconName: "box" }),
+            ]
+          : [
+              h("p", { class: "where-path muted" }, "Not put in a specific room or cabinet yet."),
+              button("Put it in a place", { href: `edit.html?item=${item.id}`, primary: true, iconName: "box" }),
+            ],
       ),
-      allLocations.length
+      hasPlace && allLocations.length
         ? homeMinimap({
             locations: allLocations,
             floors,
             activeLocationId: item.location_id,
+            pin: {
+              label: item.name,
+              subLabel: `${last.name} (${last.code})`,
+              href: `location.html?id=${last.id}`,
+            },
             title: "Where to find it on the home map",
           })
         : null,
@@ -141,10 +169,14 @@ async function load() {
         h(
           "div",
           { class: "actions" },
-          button("Change details or move it", { href: `edit.html?item=${item.id}`, primary: true, iconName: "edit" }),
+          button(hasPlace ? "Change details or move it" : "Change details or put in a place", {
+            href: `edit.html?item=${item.id}`,
+            primary: true,
+            iconName: "edit",
+          }),
         ),
       ),
-      photoSection(item),
+      photoSection(item, err),
       h(
         "div",
         { class: "actions" },
@@ -155,9 +187,10 @@ async function load() {
             if (!(await confirmSheet(`Remove "${item.name}"? This cannot be undone.`, { confirmLabel: "Remove it", danger: true }))) return;
             try {
               await api.items.remove(item.id);
-              location.href = `location.html?id=${item.location_id}`;
-            } catch (err) {
-              alert(err.message);
+              location.href = hasPlace ? `location.html?id=${item.location_id}` : "items.html";
+            } catch (ex) {
+              err.show(ex.message || String(ex));
+              err.scrollIntoView({ behavior: "smooth", block: "center" });
             }
           },
         }),

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer
 
 Position = Literal["Loft", "Wall", "Floor"]
 
@@ -97,11 +97,20 @@ class LocationUpdate(BaseModel):
 
 DoorSide = Literal["N", "E", "S", "W"]
 StairDirection = Literal["up", "down"]
+ItemRotation = Literal[0, 90, 180, 270]
 
 
 class RoomDoor(BaseModel):
     side: DoorSide
     offset: int = Field(ge=0, le=40)
+    width: int | None = Field(default=None, ge=1, le=8)
+
+    @model_serializer
+    def _serialize(self) -> dict:
+        out: dict = {"side": self.side, "offset": self.offset}
+        if self.width is not None:
+            out["width"] = self.width
+        return out
 
 
 class PlanSlotIn(BaseModel):
@@ -119,10 +128,23 @@ class PlanSlotIn(BaseModel):
     doors: list[RoomDoor] | None = Field(default=None, max_length=16)
 
 
+class ContainerSlotIn(BaseModel):
+    """Room-relative placement (0..room.w x 0..room.h) of a direct room item (shelf, table, sofa, wardrobe)."""
+
+    id: int
+    unplaced: bool = False
+    x: int | None = None
+    y: int | None = None
+    w: int | None = None
+    h: int | None = None
+    rot: ItemRotation = 0
+
+
 class MapLayoutUpdate(BaseModel):
-    """Save (or reset) the floor-plan rectangles of rooms. Applied all together or not at all."""
+    """Save (or reset) the floor-plan rectangles of rooms and room interior items. Applied atomically."""
 
     positions: list[PlanSlotIn] = Field(default_factory=list, max_length=100)
+    containers: list[ContainerSlotIn] = Field(default_factory=list, max_length=500)
 
 
 # ---------- floors ----------
@@ -130,8 +152,16 @@ class MapLayoutUpdate(BaseModel):
 
 class FloorStair(BaseModel):
     x: int = Field(ge=0, le=37)
-    y: int = Field(ge=0, le=24)
+    y: int = Field(ge=0, le=25)
     direction: StairDirection = "up"
+    rot: ItemRotation = 0
+
+    @model_serializer
+    def _serialize(self) -> dict:
+        out: dict = {"x": self.x, "y": self.y, "direction": self.direction}
+        if self.rot:
+            out["rot"] = self.rot
+        return out
 
 
 class FloorOut(BaseModel):
@@ -181,6 +211,7 @@ class LocationOut(BaseModel):
     plan_y: int | None = None
     plan_w: int | None = None
     plan_h: int | None = None
+    plan_rot: int = 0
     door_side: str | None = None
     door_offset: int | None = None
     doors: list[RoomDoor] = Field(default_factory=list)
@@ -210,7 +241,7 @@ class ItemCreate(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
     quantity: int = Field(default=1, ge=1, le=100000)
     tags: list[str] = Field(default_factory=list)
-    location_id: int
+    location_id: int | None = None
 
     @field_validator("name")
     @classmethod
@@ -239,17 +270,17 @@ class BulkItemIn(BaseModel):
 
 
 class ItemBulkCreate(BaseModel):
-    """Many new items for one place. Saved all together or not at all."""
+    """Many new items for one place (or unplaced / adhoc when location_id is null). Saved all together or not at all."""
 
-    location_id: int
+    location_id: int | None = None
     items: list[BulkItemIn] = Field(min_length=1, max_length=100)
 
 
 class ItemMove(BaseModel):
-    """Move several existing items to one place. All move or none do."""
+    """Move several existing items to one place (or clear their place when location_id is null). All move or none do."""
 
     item_ids: list[int] = Field(min_length=1, max_length=500)
-    location_id: int
+    location_id: int | None = None
 
 
 class ItemUpdate(BaseModel):
@@ -276,7 +307,7 @@ class ItemOut(BaseModel):
     description: str | None
     quantity: int
     tags: list[str]
-    location_id: int
+    location_id: int | None
     floor_name: str | None = None
     location_path: list[BreadcrumbEntry]
     has_photo: bool
@@ -295,3 +326,75 @@ class SearchOut(BaseModel):
     places: list[LocationOut]  # best matches first (capped)
     item_total: int  # matches before the cap
     place_total: int
+
+
+# ---------- authentication ----------
+
+
+PasswordSource = Literal["env", "db", "none"]
+
+
+class AuthStatusOut(BaseModel):
+    home_network: bool
+    auth_required: bool
+    authenticated: bool
+    password_configured: bool
+    password_source: PasswordSource
+    auth_mode: Literal["home_bypass", "always"]
+
+
+class AuthLoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+    remember: bool = True
+
+
+class AuthLoginOut(BaseModel):
+    authenticated: bool = True
+    token: str
+    expires_at: datetime
+
+
+class AuthPasswordUpdate(BaseModel):
+    current_password: str | None = Field(default=None, max_length=200)
+    new_password: str = Field(min_length=4, max_length=200)
+
+    @field_validator("new_password")
+    @classmethod
+    def _clean_pw(cls, value: str) -> str:
+        trimmed = value.strip()
+        if len(trimmed) < 4:
+            raise ValueError("Please choose a password with at least 4 characters.")
+        return trimmed
+
+
+# ---------- admin app settings ----------
+
+
+DEFAULT_MAP_MAX_ZOOM = 2.5
+DEFAULT_PHOTO_MAX_PX = 1600
+MIN_PHOTO_MAX_PX = 600
+MAX_PHOTO_MAX_PX = 2400
+DEFAULT_PHOTO_QUALITY = 85
+MIN_PHOTO_QUALITY = 50
+MAX_PHOTO_QUALITY = 95
+
+
+class AppSettingsOut(BaseModel):
+    map_max_zoom: float = DEFAULT_MAP_MAX_ZOOM
+    photo_max_px: int = DEFAULT_PHOTO_MAX_PX
+    photo_quality: int = DEFAULT_PHOTO_QUALITY
+
+
+class AppSettingsUpdate(BaseModel):
+    map_max_zoom: float | None = Field(default=None, ge=1.0, le=4.0)
+    photo_max_px: int | None = Field(default=None, ge=MIN_PHOTO_MAX_PX, le=MAX_PHOTO_MAX_PX)
+    photo_quality: int | None = Field(default=None, ge=MIN_PHOTO_QUALITY, le=MAX_PHOTO_QUALITY)
+
+    @field_validator("map_max_zoom")
+    @classmethod
+    def _round_zoom(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        return round(float(value), 2)
+
+

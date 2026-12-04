@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=5";
-import { homeMinimap } from "./minimap.js?v=5";
+import { api } from "./api.js?v=14";
+import { homeMinimap } from "./minimap.js?v=14";
 import {
-  button, codeChip, confirmSheet, emptyState, fileButton, h, itemRow, locationIconName, locationTile,
-  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=5";
+  button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
+  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=14";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });
@@ -10,8 +10,8 @@ const main = shell.main;
 
 const GROUPS = [
   { key: "Loft", label: "Loft cabinets (up near the ceiling)" },
-  { key: "Wall", label: "Wall cabinets" },
-  { key: "Floor", label: "Floor cabinets and drawers" },
+  { key: "Wall", label: "Wall cabinets & shelves" },
+  { key: "Floor", label: "On the floor (cabinets, shelves & furniture)" },
 ];
 
 async function load() {
@@ -36,7 +36,7 @@ async function load() {
   }
 }
 
-function identity(loc) {
+function identity(loc, err) {
   const bits = [loc.type, loc.position && loc.kind === "container" ? `${loc.position} position` : null].filter(Boolean);
   return h(
     "div",
@@ -51,14 +51,22 @@ function identity(loc) {
         fullUrl: loc.photo_url,
         alt: `Photo of ${loc.name}`,
         onChangeFile: async ([file]) => {
-          try { await api.locations.uploadPhoto(loc.id, file); } catch (err) { alert(err.message); }
-          load();
+          try {
+            await api.locations.uploadPhoto(loc.id, file);
+            load();
+          } catch (ex) {
+            err.show(ex.message || String(ex));
+          }
         },
         onRemove: loc.has_photo
           ? async () => {
               if (!(await confirmSheet("Remove this photo?", { confirmLabel: "Remove photo", danger: true }))) return;
-              try { await api.locations.removePhoto(loc.id); } catch (err) { alert(err.message); }
-              load();
+              try {
+                await api.locations.removePhoto(loc.id);
+                load();
+              } catch (ex) {
+                err.show(ex.message || String(ex));
+              }
             }
           : null,
       }),
@@ -95,32 +103,66 @@ function childSections(loc, children) {
 
 function render(loc, children, items, parentHref, allLocations, floors) {
   const isRoom = loc.kind === "room";
-  const addChildLabel = isRoom ? "Add a cabinet or drawer here" : "Add a shelf, drawer or box here";
+  const addChildLabel = isRoom ? "Add a shelf, cabinet or furniture here" : "Add a shelf, drawer or box here";
+  const err = errorBox();
+  let pinnedItem = null;
+  const itemsListEl = h("div", { class: "list" });
 
-  fill(main, 
-    identity(loc),
+  const mapCard = homeMinimap({
+    locations: allLocations,
+    floors,
+    activeLocationId: loc.id,
+    pin: { label: loc.name, subLabel: loc.code },
+    title: "Where this place is in your home",
+  });
+
+  function paintItemsList() {
+    fill(
+      itemsListEl,
+      items.map((i) =>
+        itemRow(i, {
+          isPinned: pinnedItem?.id === i.id,
+          onPin: (picked) => {
+            if (pinnedItem?.id === picked.id) {
+              pinnedItem = null;
+              mapCard?.setPin({ activeLocationId: loc.id, pin: { label: loc.name, subLabel: loc.code } });
+            } else {
+              pinnedItem = picked;
+              mapCard?.setPin({
+                activeLocationId: picked.location_id,
+                pin: { label: picked.name, subLabel: `${loc.name} (${loc.code})`, href: `item.html?id=${picked.id}` },
+              });
+              mapCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+            paintItemsList();
+          },
+        }),
+      ),
+    );
+  }
+  if (items.length) paintItemsList();
+
+  fill(main,
+    err,
+    identity(loc, err),
     h(
       "div",
       { class: "actions" },
       button("Add an item here", { href: `add.html?mode=item&location_id=${loc.id}`, primary: true, iconName: "plus" }),
       button(addChildLabel, { href: `add.html?mode=cabinet&parent_id=${loc.id}`, iconName: "box" }),
+      isRoom ? button("Arrange room map", { href: `map.html?room=${loc.id}`, iconName: "map" }) : null,
       button("Print this label", { href: `labels.html?id=${loc.id}`, iconName: "qr" }),
       button("Change name or details", { href: `edit.html?place=${loc.id}`, iconName: "edit" }),
     ),
     ...childSections(loc, children),
     h("h2", { class: "section-title" }, "Items kept here", h("span", { class: "count" }, `(${items.length})`)),
     items.length
-      ? h("div", { class: "list" }, items.map((i) => itemRow(i)))
+      ? itemsListEl
       : emptyState("No items stored directly here yet."),
     loc.item_count > items.length
       ? h("p", { class: "muted small" }, `${plural(loc.item_count, "item")} in total, including everything inside.`)
       : null,
-    homeMinimap({
-      locations: allLocations,
-      floors,
-      activeLocationId: loc.id,
-      title: "Where this place is in your home",
-    }),
+    mapCard,
     h("h2", { class: "section-title" }, "Many items at once"),
     h(
       "div",
@@ -140,8 +182,9 @@ function render(loc, children, items, parentHref, allLocations, floors) {
           try {
             await api.locations.remove(loc.id);
             location.href = parentHref;
-          } catch (err) {
-            alert(err.message);
+          } catch (ex) {
+            err.show(ex.message || String(ex));
+            err.scrollIntoView({ behavior: "smooth", block: "center" });
           }
         },
       }),

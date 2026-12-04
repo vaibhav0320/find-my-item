@@ -1,7 +1,7 @@
-import { api } from "./api.js?v=5";
+import { api } from "./api.js?v=14";
 import {
   CABINET_TYPES, button, codeChip, errorBox, field, h, mountShell, params, photoPicker, pillGroup, showError,
-  stepper, submitWith, fill } from "./ui.js?v=5";
+  stepper, submitWith, fill } from "./ui.js?v=14";
 
 const { main } = mountShell({ title: "Add something", activeTab: "add" });
 
@@ -44,12 +44,52 @@ async function uploadPhotos(files, upload) {
 
 // ---------- forms ----------
 function itemForm() {
-  const start = Number(params.get("location_id")) || locations[0]?.id;
+  const locParam = params.get("location_id");
+  const startNoPlace = locParam === "none" || !locations.length;
+  const start = (!startNoPlace && Number(locParam)) || locations[0]?.id;
+  let usePlace = !startNoPlace;
   const qty = stepper(1);
   const name = h("input", { type: "text", placeholder: "For example: Winter blanket", autocomplete: "off" });
   const notes = h("textarea", { placeholder: "Anything that helps you remember (optional)" });
   const tags = h("input", { type: "text", placeholder: "For example: winter, bedding (optional)", autocapitalize: "none", autocorrect: "off", autocomplete: "off", enterkeyhint: "done" });
-  const where = locationSelect(start);
+  const where = locations.length ? locationSelect(start) : null;
+  const adhocHelp = h(
+    "div",
+    { class: "help" },
+    locations.length
+      ? "Saved without a place — you can still find it in Search and All items, and put it in a place anytime."
+      : "No rooms added yet — this item will be saved without a place and will still be searchable. You can put it in a room later.",
+  );
+  const whereSlot = h("div", {});
+  const paintWhere = () => {
+    if (!locations.length) {
+      fill(whereSlot, adhocHelp);
+      return;
+    }
+    fill(whereSlot, usePlace ? where : adhocHelp);
+  };
+  paintWhere();
+
+  const whereField = h(
+    "div",
+    { class: "field" },
+    h("div", { class: "label" }, "Where are you putting it?"),
+    locations.length
+      ? pillGroup(
+          [
+            { key: "place", label: "In a room or cabinet" },
+            { key: "adhoc", label: "No place yet (adhoc)" },
+          ],
+          usePlace ? "place" : "adhoc",
+          (v) => {
+            usePlace = v === "place";
+            paintWhere();
+          },
+        )
+      : null,
+    whereSlot,
+  );
+
   const photos = photoPicker({ multiple: true });
   const err = errorBox();
 
@@ -61,14 +101,14 @@ function itemForm() {
         description: notes.value.trim() || null,
         quantity: qty.get(),
         tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
-        location_id: Number(where.value),
+        location_id: usePlace && where ? Number(where.value) : null,
       });
       await uploadPhotos(photos.getFiles(), (f) => api.items.uploadPhoto(item.id, f));
-      location.href = `location.html?id=${item.location_id}`;
+      location.href = item.location_id ? `location.html?id=${item.location_id}` : `item.html?id=${item.id}`;
     }),
   },
     field("What is it called?", name),
-    field("Where are you putting it?", where),
+    whereField,
     h("div", { class: "field" }, h("div", { class: "label" }, "How many?"), qty.element),
     h("div", { class: "field" }, h("div", { class: "label" }, "Photos"), photos.element,
       h("div", { class: "help" }, "Optional. A picture makes it much easier to recognise.")),
@@ -168,7 +208,7 @@ function render() {
     { key: "cabinet", label: "A cabinet, shelf or drawer" },
     { key: "room", label: "A room" },
   ];
-  const needsPlaces = mode !== "room" && !locations.length;
+  const needsPlaces = mode === "cabinet" && !locations.length;
   fill(main, 
     h("div", { class: "field" }, h("div", { class: "label" }, "What do you want to add?"),
       pillGroup(modes, mode, (v) => { mode = v; render(); })),
@@ -177,7 +217,7 @@ function render() {
           h("h2", {}, "Doing lots of items at once?"),
           h("div", { class: "actions" },
             button("Add many items", { href: "bulk-add.html", iconName: "list" }),
-            button("Move items to another place", { href: "bulk-move.html", iconName: "box" })))
+            locations.length ? button("Move items to another place", { href: "bulk-move.html", iconName: "box" }) : null))
       : null,
     needsPlaces
       ? h("div", { class: "empty-state" }, h("p", {}, "You need at least one room first."), button("Add a room", { primary: true, onclick: () => { mode = "room"; render(); } }))

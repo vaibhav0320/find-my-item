@@ -210,8 +210,121 @@ def test_old_database_gains_plan_columns():
     ensure_location_columns(engine)
     ensure_floor_columns(engine)
     cols = {c["name"] for c in inspect(engine).get_columns("location")}
-    assert {"floor_id", "plan_unplaced", "plan_x", "plan_y", "plan_w", "plan_h", "door_side", "door_offset", "doors_json", "map_col"} <= cols
+    assert {"floor_id", "plan_unplaced", "plan_x", "plan_y", "plan_w", "plan_h", "plan_rot", "door_side", "door_offset", "doors_json", "map_col"} <= cols
     floor_cols = {c["name"] for c in inspect(engine).get_columns("floor")}
     assert "stairs_json" in floor_cols
     ensure_location_columns(engine)  # running twice is harmless
     ensure_floor_columns(engine)
+
+
+def test_room_interior_furniture_and_door_widths(client):
+    ground = client.get("/api/floors").json()[0]
+    living = make(client, "Living Room")
+    sofa = client.post(
+        "/api/locations",
+        json={"name": "Corner Sofa", "parent_id": living["id"], "type": "Sofa", "position": "Floor"},
+    ).json()
+    table = client.post(
+        "/api/locations",
+        json={"name": "Coffee Table", "parent_id": living["id"], "type": "Table", "position": "Floor"},
+    ).json()
+    loft = client.post(
+        "/api/locations",
+        json={"name": "Upper Loft", "parent_id": living["id"], "type": "Cabinet", "position": "Loft"},
+    ).json()
+    nested_box = client.post(
+        "/api/locations",
+        json={"name": "Remote Box", "parent_id": table["id"], "type": "Box"},
+    ).json()
+
+    # Save custom door widths + room-relative furniture layout (Loft above Sofa does not conflict)
+    res = client.put(
+        "/api/locations/map-layout",
+        json={
+            "positions": [
+                slot(
+                    living,
+                    ground["id"],
+                    2,
+                    2,
+                    w=10,
+                    h=8,
+                    doors=[
+                        {"side": "S", "offset": 2, "width": 4},
+                        {"side": "E", "offset": 1, "width": 2},
+                    ],
+                )
+            ],
+            "containers": [
+                {"id": sofa["id"], "x": 1, "y": 1, "w": 4, "h": 2, "rot": 90},
+                {"id": table["id"], "x": 5, "y": 3, "w": 2, "h": 2, "rot": 0},
+                {"id": loft["id"], "x": 1, "y": 1, "w": 3, "h": 1, "rot": 0},
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    room_out = res.json()[0]
+    assert room_out["doors"] == [
+        {"side": "S", "offset": 2, "width": 4},
+        {"side": "E", "offset": 1, "width": 2},
+    ]
+
+    all_locs = {l["id"]: l for l in client.get("/api/locations").json()}
+    assert (all_locs[sofa["id"]]["plan_x"], all_locs[sofa["id"]]["plan_w"], all_locs[sofa["id"]]["plan_rot"]) == (1, 4, 90)
+    assert (all_locs[loft["id"]]["plan_x"], all_locs[loft["id"]]["plan_y"]) == (1, 1)
+
+    # Overlapping two Floor items inside the same room is rejected
+    bad_overlap = client.put(
+        "/api/locations/map-layout",
+        json={
+            "positions": [slot(living, ground["id"], 2, 2, w=10, h=8)],
+            "containers": [
+                {"id": sofa["id"], "x": 1, "y": 1, "w": 4, "h": 2, "rot": 0},
+                {"id": table["id"], "x": 3, "y": 1, "w": 2, "h": 2, "rot": 0},
+            ],
+        },
+    )
+    assert bad_overlap.status_code == 422 and "overlap" in bad_overlap.json()["detail"]
+
+    # Item extending outside its room's walls is rejected
+    out_of_bounds = client.put(
+        "/api/locations/map-layout",
+        json={
+            "positions": [slot(living, ground["id"], 2, 2, w=10, h=8)],
+            "containers": [{"id": table["id"], "x": 9, "y": 3, "w": 2, "h": 2, "rot": 0}],
+        },
+    )
+    assert out_of_bounds.status_code == 422
+
+    # Nested container (grandchild of room) cannot be placed directly on the room grid
+    bad_nested = client.put(
+        "/api/locations/map-layout",
+        json={"containers": [{"id": nested_box["id"], "x": 0, "y": 0, "w": 1, "h": 1}]},
+    )
+    assert bad_nested.status_code == 422
+
+    # Rotated 4x3 stairs (90° / 270°) are saved, serialized, and bounds-checked cleanly
+    rot_stairs = client.patch(
+        f"/api/floors/{ground['id']}",
+        json={
+            "stairs": [
+                {"x": 2, "y": 25, "direction": "up", "rot": 90},
+                {"x": 10, "y": 4, "direction": "down", "rot": 180},
+            ]
+        },
+    )
+    assert rot_stairs.status_code == 200, rot_stairs.text
+    assert rot_stairs.json()["stairs"] == [
+        {"x": 2, "y": 25, "direction": "up", "rot": 90},
+        {"x": 10, "y": 4, "direction": "down", "rot": 180},
+    ]
+    # A 4x3 rotated stair at x=37 (37 + 4 = 41 > 40) is rejected
+    assert (
+        client.patch(
+            f"/api/floors/{ground['id']}",
+            json={"stairs": [{"x": 37, "y": 4, "direction": "up", "rot": 90}]},
+        ).status_code
+        == 422
+    )
+
+

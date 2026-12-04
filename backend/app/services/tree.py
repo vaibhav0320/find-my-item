@@ -4,8 +4,10 @@ from ..models import Location
 from ..schemas import BreadcrumbEntry
 
 
-def path_for(session: Session, location_id: int) -> list[BreadcrumbEntry]:
+def path_for(session: Session, location_id: int | None) -> list[BreadcrumbEntry]:
     """Root-first breadcrumb for a location (the location itself is last)."""
+    if location_id is None:
+        return []
     chain: list[BreadcrumbEntry] = []
     current = session.get(Location, location_id)
     seen: set[int] = set()

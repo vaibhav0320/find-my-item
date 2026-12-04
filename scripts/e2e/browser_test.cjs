@@ -70,14 +70,24 @@ const totalTimer = setTimeout(() => {
       setTimeout(() => sheet.querySelector("button.primary, button.danger").click(), 0);
     }).observe(document, { childList: true, subtree: true });
   }, API_PORT, SETUP_PORT);
+  let allowAuth401 = false;
   page.on("pageerror", (e) => problems.push("pageerror: " + e.message));
-  page.on("console", (m) => { if (m.type() === "error") problems.push("console.error: " + m.text()); });
+  page.on("console", (m) => {
+    if (m.type() !== "error") return;
+    if (allowAuth401 && /status of 401/i.test(m.text())) return;
+    problems.push("console.error: " + m.text());
+  });
   page.on("requestfailed", (r) => {
     // ERR_ABORTED = the browser cancelled an image load when the page re-drew (harmless).
     if (r.failure()?.errorText === "net::ERR_ABORTED") return;
     if (!r.url().includes("favicon")) problems.push("requestfailed: " + r.url() + " " + (r.failure()?.errorText || ""));
   });
-  page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("favicon")) problems.push(`HTTP ${r.status()} ${r.url()}`); });
+  page.on("response", (r) => {
+    if (r.status() >= 400 && !r.url().includes("favicon")) {
+      if (allowAuth401 && r.status() === 401) return;
+      problems.push(`HTTP ${r.status()} ${r.url()}`);
+    }
+  });
 
   const step = async (name, fn) => {
     const t0 = Date.now();
@@ -190,7 +200,7 @@ const totalTimer = setTimeout(() => {
 
   await step("map editor: clear all rooms, place with custom width & length, drag, save, reset", async () => {
     await go("index.html", ".plan");
-    await clickText(".minimap a.btn", "Edit map");
+    await page.click('.minimap a.btn[aria-label="Edit map"]');
     await page.waitForSelector(".plan.arranging");
     await clickText("button", "Clear all rooms");
     await settle();
@@ -207,7 +217,7 @@ const totalTimer = setTimeout(() => {
     const after = await roomRect("Bedroom");
     expect(after.ry > before.ry + 15, `room did not move (${before.ry} -> ${after.ry})`);
     await shot("01c-arranging");
-    await clickText("button", "Save map");
+    await page.click('button[aria-label="Save map"]');
     await page.waitForFunction(() => location.pathname.endsWith("/index.html"), { timeout: 8000 });
     const saved = await planOf("Bedroom");
     expect(saved.plan_w === 14 && saved.plan_h === 10 && !saved.plan_unplaced, "custom size not saved: " + JSON.stringify(saved));
@@ -270,6 +280,7 @@ const totalTimer = setTimeout(() => {
     expect((await page.$$(".check-row")).length === 6, "expected 6 check rows");
     await clickText("button", "Tick all");
     await settle();
+    await page.$eval(".check-row input[type=checkbox]", (e) => e.scrollIntoView({ block: "center" }));
     await page.click(".check-row input[type=checkbox]"); // untick the first one
     await settle();
     const label = await page.$$eval("button", (els) => els.map((e) => e.textContent.trim()).find((t) => t.startsWith("Move ")));
@@ -351,10 +362,8 @@ const totalTimer = setTimeout(() => {
     await settle();
     const imgs = await page.$$eval(".row .thumb img", (els) => els.filter((i) => i.naturalWidth > 0).length);
     expect(imgs >= 1, "no loaded thumbnail in list");
-    await go("index.html", ".row");
+    await go("index.html", ".rooms-expander");
     await settle();
-    const homeThumbs = await page.$$eval("img", (els) => els.map((i) => Math.max(i.clientWidth, i.clientHeight)));
-    expect(homeThumbs.every((sz) => sz <= 72), "home page showed a non-thumbnail image: " + JSON.stringify(homeThumbs));
     await shot("01-home");
   });
 
@@ -430,12 +439,13 @@ const totalTimer = setTimeout(() => {
     expect(picker.some((l) => l.includes("Open the secure version")), "place picker has no secure-page link: " + picker.join("|"));
   });
 
-  await step("home: search + print-labels buttons", async () => {
+  await step("home: search + scan; print labels live in Admin", async () => {
     await go("index.html", ".tile");
     const t = await pageText();
-    expect(t.includes("Search for an item or place") && t.includes("Print labels"), "home buttons missing");
+    expect(t.includes("Search for an item or place") && t.includes("Scan a place label"), "home buttons missing");
+    expect(!t.includes("Print labels"), "Print labels should not be on Home");
     const tabs = await page.$$eval("#nav a", (els) => els.map((e) => e.textContent.trim()));
-    expect(tabs.some((t) => t.includes("Search")) && !tabs.some((t) => t.includes("Labels")), "tabs: " + tabs.join("|"));
+    expect(tabs.some((tab) => tab.includes("Search")) && !tabs.some((tab) => tab.includes("Labels")), "tabs: " + tabs.join("|"));
   });
 
   await step("search: empty page shows help", async () => {
@@ -478,11 +488,11 @@ const totalTimer = setTimeout(() => {
     await go("search.html?q=suitcase", ".row");
     await clickText("button", "Choose items to move");
     await page.waitForSelector(".check-row input");
-    expect((await pageText()).includes("Tick the items you want to move"), "hint missing");
+    expect((await pageText()).includes("The Move button will stay at the bottom"), "hint missing");
     await page.click(".check-row input[type=checkbox]");
     await settle();
     await shot("14-search-select");
-    await clickText("button", "Move 1 item");
+    await clickText("button", "Move 1 selected item");
     await page.waitForFunction(() => location.pathname.endsWith("bulk-move.html") && location.search.includes("items="), { timeout: 8000 });
     await page.waitForSelector(".check-row", { timeout: 8000 });
     const t0 = await pageText();
@@ -510,12 +520,13 @@ const totalTimer = setTimeout(() => {
     await go(`item.html?id=${sheet.id}`, ".facts");
     await clickText("a.btn", "Change details or move it");
     await page.waitForSelector("form input[type=text]", { timeout: 8000 });
+    await settle();
     expect(page.url().includes(`edit.html?item=${sheet.id}`), "url: " + page.url());
     const shown = await page.$eval("form input[type=text]", (e) => e.value);
     expect(shown === "Bedsheet set", "name not pre-filled: " + shown);
     await shot("15-edit-item");
     await replaceText("form input[type=text]", "Bedsheet set (cotton)");
-    await page.click('button[aria-label="One more"]');
+    await page.$eval('button[aria-label="One more"]', (e) => e.click());
     await page.type("form textarea", "Double bed size");
     await clickText("button", "Save changes");
     await page.waitForFunction(() => location.pathname.endsWith("item.html"), { timeout: 10000 });
@@ -591,6 +602,177 @@ const totalTimer = setTimeout(() => {
     await settle();
     const back = await page.$eval("html", (e) => parseFloat(getComputedStyle(e).fontSize));
     expect(back === base, `did not go back to normal (${back} vs ${base})`);
+  });
+
+  await step("admin panel: top-right burger menu, clean home, backup & icon-first photo settings", async () => {
+    await go("index.html", ".tile");
+    const homeMainText = await page.$eval("#main", (e) => e.innerText);
+    expect(!homeMainText.includes("Admin"), "Home main should stay clean without inline Admin button");
+    expect(!homeMainText.includes("backup"), "Home main should stay clean without inline backup button");
+    expect(!homeMainText.includes("outside-home password"), "Home main should stay clean without password button");
+
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Admin");
+    await page.waitForFunction(() => location.pathname.endsWith("admin.html"), { timeout: 8000 });
+    await page.waitForSelector(".admin-section-card", { timeout: 8000 });
+    await settle();
+    expect((await pageText()).includes("Photo uploads"), "Photo uploads card missing on admin.html");
+    expect(Boolean(await page.$('a[aria-label="Save a backup copy"]')), "Backup icon button missing on admin.html");
+    expect(Boolean(await page.$('a[aria-label="Print labels"]')), "Print labels button missing on admin.html");
+
+    await clickText(".pill", "800");
+    await clickText(".pill", "65%");
+    await page.click('button[aria-label="Save settings"]');
+    await page.waitForSelector(".auth-saved-note:not([hidden])", { timeout: 8000 });
+    expect(
+      (await pageText()).includes("Photos 800 px @ 65%"),
+      "photo settings save confirmation missing",
+    );
+
+    // Check Extra large text has zero horizontal overflow on admin.html
+    await page.click('button[aria-label="Extra large text"]');
+    await settle();
+    expect((await overflow()) <= 1, "admin.html overflows horizontally at extra large text");
+    await page.click('button[aria-label="Normal text"]');
+
+    // Reload and verify server persisted the settings
+    await go("admin.html", ".admin-section-card");
+    const reloaded = await pageText();
+    expect(reloaded.includes("800 px") && reloaded.includes("65%"), "saved photo settings did not persist");
+
+    // Reset back to defaults using icon-only Reset + Save
+    await page.click('button[aria-label="Reset to defaults"]');
+    await page.click('button[aria-label="Save settings"]');
+    await page.waitForSelector(".auth-saved-note:not([hidden])", { timeout: 8000 });
+    expect(
+      (await pageText()).includes("Photos 1600 px @ 85%"),
+      "reset defaults confirmation missing",
+    );
+  });
+
+  await step("adhoc items: add without a place, search, filter in All items, and assign a place later", async () => {
+    await go("add.html?mode=item", "form");
+    await clickText(".pill", "No place yet (adhoc)");
+    await settle();
+    expect(!(await page.$('form select[aria-label="Place"]')), "place dropdown should hide when adhoc pill is chosen");
+    await page.type("form input[type=text]", "Spare umbrella");
+    await page.type("form textarea", "By the front coat hook");
+    await (await page.$("form input[type=file]")).uploadFile(PHOTO);
+    await page.waitForSelector(".photo-tile img");
+    await page.$eval("button[type=submit]", (e) => e.click());
+
+    await page.waitForFunction(() => location.pathname.endsWith("item.html"), { timeout: 10000 });
+    await page.waitForSelector(".facts", { timeout: 8000 });
+    await settle();
+    const itemText = await pageText();
+    expect(itemText.includes("Spare umbrella") && itemText.includes("No place assigned yet"), "adhoc item page text: " + itemText);
+    expect(itemText.includes("Put it in a place"), "Put it in a place button missing");
+    expect(!(await page.$(".minimap")), "adhoc item should not render a 3D map pin card");
+
+    // Check Extra large text has zero horizontal overflow on adhoc item page
+    await page.click('button[aria-label="Extra large text"]');
+    await settle();
+    expect((await overflow()) <= 1, "adhoc item.html overflows horizontally at extra large text");
+    await page.click('button[aria-label="Normal text"]');
+
+    // Home shows the unplaced stat pill linking to items.html?filter=unplaced
+    await go("index.html", ".stat-adhoc");
+    expect((await pageText()).includes("1 without a place"), "Home missing unplaced pill");
+    await page.click("a.stat-adhoc");
+    await page.waitForFunction(() => location.pathname.endsWith("items.html") && location.search.includes("filter=unplaced"), { timeout: 8000 });
+    await page.waitForSelector(".row", { timeout: 8000 });
+    expect((await page.$$(".row")).length === 1 && (await pageText()).includes("Spare umbrella"), "unplaced filter wrong");
+    expect(!(await page.$(".row-pin-btn")), "unplaced row should not render a Map pin button");
+
+    // Search finds the adhoc item both by name and by typing "adhoc"
+    await go("search.html?q=umbrella", ".row");
+    const searchText = await pageText();
+    expect(searchText.includes("Spare umbrella") && searchText.includes("No place assigned yet"), "search result missing adhoc item");
+    await go("search.html?q=adhoc", ".row");
+    expect((await pageText()).includes("Spare umbrella"), "searching 'adhoc' did not list unplaced item");
+    await shot("22-adhoc-search");
+
+    // Put the adhoc item into a place via Edit item
+    const umbrella = await itemByName("Spare umbrella");
+    expect(umbrella && umbrella.location_id === null, "expected location_id null before assigning");
+    await go(`item.html?id=${umbrella.id}`, ".facts");
+    await clickText("a.btn", "Put it in a place");
+    await page.waitForSelector(".place-picker select", { timeout: 8000 });
+    expect((await page.$eval(".place-picker select", (s) => s.value)) === "__none__", "adhoc option not preselected in edit");
+    await page.select(".place-picker select", "2"); // Pantry cabinet
+    await clickText("button", "Save changes");
+    await page.waitForFunction(() => location.pathname.endsWith("item.html"), { timeout: 10000 });
+    await page.waitForSelector(".minimap", { timeout: 8000 });
+    expect((await api(`/api/items/${umbrella.id}`)).location_id === 2, "assigned place did not save");
+  });
+
+  await step("auth: set outside-home password in Admin, then sign in & sign out from burger menu", async () => {
+    try {
+      await go("admin.html", ".admin-section-card");
+      await page.click('button[aria-label="Menu"]');
+      await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+      const homeMenuText = await page.$eval(".burger-popup", (e) => e.innerText);
+      expect(!homeMenuText.includes("Sign out"), "home Wi-Fi burger menu should not show Sign out");
+      await page.click('button[aria-label="Menu"]');
+
+      await page.click('button[aria-label="Edit outside-home password"]');
+      await page.waitForSelector("#pw-new", { timeout: 8000 });
+      await page.type("#pw-new", "tulsi-garden");
+      await page.click('.auth-modal button[aria-label="Save password"]');
+      await page.waitForSelector(".auth-saved-note:not([hidden])", { timeout: 8000 });
+      expect((await pageText()).includes("Outside-home password saved."), "saved notice missing");
+
+      // Clear local session so we arrive like a brand-new phone on mobile data (public IP).
+      const cdp = await page.createCDPSession();
+      await cdp.send("Network.clearBrowserCookies");
+      await page.evaluate(() => localStorage.removeItem("fmi_auth_token"));
+
+      allowAuth401 = true;
+      await page.setExtraHTTPHeaders({ "X-Forwarded-For": "49.36.120.5" });
+      await page.goto(BASE + "/index.html");
+      await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+      await page.waitForSelector("#login-password", { timeout: 8000 });
+      allowAuth401 = false;
+
+      // Bottom tabs and burger menu stay hidden while locked; no horizontal overflow even at Extra large text.
+      expect(await page.$eval("#nav", (e) => e.hidden), "bottom nav should be hidden on login.html");
+      expect((await page.$('button[aria-label="Menu"]')) === null, "burger menu should be hidden on login.html");
+      await page.click('button[aria-label="Extra large text"]');
+      await settle();
+      expect((await overflow()) <= 1, "login.html overflows horizontally at extra large text");
+      await page.click('button[aria-label="Normal text"]');
+
+      // Show / Hide password toggle works for older users checking what they typed.
+      await clickText(".pw-toggle", "Show");
+      expect((await page.$eval("#login-password", (e) => e.type)) === "text", "Show did not reveal password");
+      await clickText(".pw-toggle", "Hide");
+      expect((await page.$eval("#login-password", (e) => e.type)) === "password", "Hide did not mask password");
+
+      await page.type("#login-password", "tulsi-garden");
+      await shot("21-login-outside-home");
+      await clickText("button", "Unlock Find My Item");
+      await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+      await page.waitForSelector(".tile", { timeout: 8000 });
+      await settle();
+      const authedHome = await pageText();
+      expect(authedHome.includes("Kitchen"), "signed-in home missing rooms");
+
+      // Open top-right burger menu -> Sign out (confirmSheet auto-accepted) returns to login.html.
+      await page.click('button[aria-label="Menu"]');
+      await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+      await page.waitForFunction(
+        () => document.querySelector(".burger-popup")?.innerText.includes("Sign out"),
+        { timeout: 5000 },
+      );
+      await clickText(".burger-popup .burger-item", "Sign out");
+      await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+      await page.waitForSelector("#login-password", { timeout: 8000 });
+      expect(dialogs.some((d) => d.includes("Sign out on this device")), "sign-out confirm sheet did not appear");
+    } finally {
+      allowAuth401 = false;
+      await page.setExtraHTTPHeaders({});
+    }
   });
 
   clearTimeout(totalTimer);

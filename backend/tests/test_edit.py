@@ -56,13 +56,25 @@ def test_blank_notes_clear_the_notes_and_tags_can_be_emptied(client, setup):
     assert body["description"] is None and body["tags"] == []
 
 
-@pytest.mark.parametrize("bad", [{"name": ""}, {"name": "   "}, {"name": None}, {"quantity": 0}, {"quantity": None}, {"location_id": None}])
+@pytest.mark.parametrize("bad", [{"name": ""}, {"name": "   "}, {"name": None}, {"quantity": 0}, {"quantity": None}])
 def test_item_edit_rejects_emptying_required_fields(client, setup, bad):
     res = client.patch(f"/api/items/{setup['item']['id']}", json=bad)
     assert res.status_code == 422, res.text
     # ...and nothing was changed
     after = client.get(f"/api/items/{setup['item']['id']}").json()
     assert after["name"] == "Torch" and after["quantity"] == 2
+
+
+def test_item_edit_can_clear_and_reassign_location(client, setup):
+    cleared = client.patch(f"/api/items/{setup['item']['id']}", json={"location_id": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["location_id"] is None
+    assert cleared.json()["location_path"] == []
+
+    reassigned = client.patch(f"/api/items/{setup['item']['id']}", json={"location_id": setup["kit"]["id"]})
+    assert reassigned.status_code == 200
+    assert reassigned.json()["location_id"] == setup["kit"]["id"]
+    assert reassigned.json()["location_path"][0]["name"] == "Kitchen"
 
 
 def test_item_edit_unknown_item_and_unknown_place(client, setup):

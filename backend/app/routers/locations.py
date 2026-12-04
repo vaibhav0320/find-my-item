@@ -21,7 +21,7 @@ from ..services.floors import (
     GRID_H, GRID_W, MIN_ROOM, default_floor, effective_door_len, rects_overlap,
 )
 from ..services.codes import next_child_code, parse_code, room_code
-from ..services.photos import delete_files, file_response, save_upload
+from ..services.photos import delete_files, file_response, get_photo_settings, save_upload
 from ..services.qr import make_qr_png, scan_url
 from ..services.serialize import item_out, location_detail, location_out
 from ..services.tree import descendant_ids, find_by_token_or_code
@@ -113,18 +113,19 @@ def save_map_layout(body: MapLayoutUpdate, session: Session = Depends(get_sessio
         if entry.doors is not None:
             if len(entry.doors) == 0:
                 raise HTTPException(422, "A room needs at least one door.")
-            raw_doors = [(d.side, d.offset) for d in entry.doors]
+            raw_doors = [(d.side, d.offset, d.width) for d in entry.doors]
         else:
             side = entry.door_side or "S"
             length = w if side in ("N", "S") else h
             dlen = effective_door_len(length)
             offset = entry.door_offset if entry.door_offset is not None else (length - dlen) // 2
-            raw_doors = [(side, offset)]
+            raw_doors = [(side, offset, None)]
 
         wall_spans: dict[str, list[tuple[int, int]]] = {}
-        for d_side, d_offset in raw_doors:
+        normalized_doors: list[dict] = []
+        for d_side, d_offset, d_width in raw_doors:
             length = w if d_side in ("N", "S") else h
-            dlen = effective_door_len(length)
+            dlen = min(d_width, max(1, length)) if d_width is not None else effective_door_len(length)
             if d_offset < 0 or d_offset > length - dlen:
                 raise HTTPException(422, "The door does not fit on that wall.")
             span = (d_offset, d_offset + dlen)
@@ -132,12 +133,16 @@ def save_map_layout(body: MapLayoutUpdate, session: Session = Depends(get_sessio
             if any(span[0] < other[1] and other[0] < span[1] for other in spans_here):
                 raise HTTPException(422, "Two doors overlap on the same wall.")
             spans_here.append(span)
+            door_obj: dict = {"side": d_side, "offset": d_offset}
+            if d_width is not None:
+                door_obj["width"] = dlen
+            normalized_doors.append(door_obj)
 
         state[entry.id] = dict(
             floor_id=entry.floor_id, plan_unplaced=False, plan_x=x, plan_y=y, plan_w=w, plan_h=h,
-            door_side=raw_doors[0][0],
-            door_offset=raw_doors[0][1],
-            doors_json=json.dumps([{"side": s, "offset": o} for s, o in raw_doors]),
+            door_side=normalized_doors[0]["side"],
+            door_offset=normalized_doors[0]["offset"],
+            doors_json=json.dumps(normalized_doors),
         )
 
     placed: dict[int, list[tuple[int, int, int, int]]] = {}
@@ -150,11 +155,83 @@ def save_map_layout(body: MapLayoutUpdate, session: Session = Depends(get_sessio
             raise HTTPException(422, "Two rooms overlap on the same floor.")
         on_floor.append(rect)
 
+    # Validate direct room interior items (shelves, tables, sofas, beds, wardrobes)
+    room_children = session.exec(
+        select(Location).where(col(Location.parent_id).in_(list(by_id.keys())))
+    ).all() if by_id else []
+    child_by_id = {c.id: c for c in room_children}
+    child_state = {
+        c.id: dict(
+            plan_unplaced=bool(c.plan_unplaced),
+            plan_x=c.plan_x,
+            plan_y=c.plan_y,
+            plan_w=c.plan_w,
+            plan_h=c.plan_h,
+            plan_rot=(c.plan_rot if c.plan_rot in (0, 90, 180, 270) else 0),
+        )
+        for c in room_children
+    }
+
+    for centry in body.containers:
+        loc = session.get(Location, centry.id)
+        if loc is None:
+            raise HTTPException(404, "We could not find that place.")
+        if centry.id not in child_by_id:
+            raise HTTPException(422, "Only items directly inside a room can be placed in the room layout.")
+        if centry.unplaced:
+            child_state[centry.id] = dict(
+                plan_unplaced=True, plan_x=None, plan_y=None, plan_w=None, plan_h=None, plan_rot=0,
+            )
+            continue
+        cbox = (centry.x, centry.y, centry.w, centry.h)
+        if all(v is None for v in cbox):
+            child_state[centry.id] = dict(
+                plan_unplaced=False, plan_x=None, plan_y=None, plan_w=None, plan_h=None, plan_rot=centry.rot,
+            )
+            continue
+        if any(v is None for v in cbox):
+            raise HTTPException(422, "An interior item needs x, y, w and h together (or none of them).")
+        cx, cy, cw, ch = cbox
+        if cw < 1 or ch < 1:
+            raise HTTPException(422, "An interior item must be at least 1 square wide and tall.")
+        parent_s = state[loc.parent_id]
+        max_w = parent_s["plan_w"] if parent_s["plan_w"] is not None else (GRID_W if parent_s["plan_unplaced"] else 8)
+        max_h = parent_s["plan_h"] if parent_s["plan_h"] is not None else (GRID_H if parent_s["plan_unplaced"] else 6)
+        if cx < 0 or cy < 0 or cx + cw > max_w or cy + ch > max_h:
+            raise HTTPException(422, "An item inside a room must fit within that room's walls.")
+        child_state[centry.id] = dict(
+            plan_unplaced=False, plan_x=cx, plan_y=cy, plan_w=cw, plan_h=ch, plan_rot=centry.rot,
+        )
+
+    # If a room was resized smaller without updating its placed children, clamp or auto-reset children only if explicitly passed;
+    # check overlaps per (room_id, position_tier) among placed children when containers are being updated
+    if body.containers:
+        placed_children: dict[tuple[int, str], list[tuple[int, int, int, int]]] = {}
+        for cid, cs in child_state.items():
+            if cs["plan_unplaced"] or cs["plan_x"] is None:
+                continue
+            c_loc = child_by_id[cid]
+            parent_s = state[c_loc.parent_id]
+            if not parent_s["plan_unplaced"] and parent_s["plan_w"] is not None:
+                if cs["plan_x"] + cs["plan_w"] > parent_s["plan_w"] or cs["plan_y"] + cs["plan_h"] > parent_s["plan_h"]:
+                    raise HTTPException(422, "An item inside a room does not fit after resizing that room.")
+            tier = c_loc.position or "Floor"
+            crect = (cs["plan_x"], cs["plan_y"], cs["plan_w"], cs["plan_h"])
+            bucket = placed_children.setdefault((c_loc.parent_id, tier), [])
+            if any(rects_overlap(crect, other) for other in bucket):
+                raise HTTPException(422, "Two items overlap inside the same room.")
+            bucket.append(crect)
+
     for room_id, fields in state.items():
         room = by_id[room_id]
         for name, value in fields.items():
             setattr(room, name, value)
         session.add(room)
+    for cid, cfields in child_state.items():
+        c_loc = child_by_id[cid]
+        for name, value in cfields.items():
+            setattr(c_loc, name, value)
+        session.add(c_loc)
     session.commit()
     ordered = sorted(rooms, key=lambda r: r.id)
     return [location_out(session, r) for r in ordered]
@@ -271,7 +348,8 @@ def set_location_photo(
 ):
     """Add or replace the single photo of a room / cabinet."""
     loc = _get_or_404(session, location_id)
-    new_path = save_upload(file, "locations", str(loc.id))
+    max_px, quality = get_photo_settings(session)
+    new_path = save_upload(file, "locations", str(loc.id), max_px=max_px, quality=quality)
     old_path, loc.photo_path = loc.photo_path, new_path
     session.add(loc)
     session.commit()

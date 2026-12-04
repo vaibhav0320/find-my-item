@@ -1,7 +1,8 @@
-import { api } from "./api.js?v=5";
+import { api } from "./api.js?v=14";
+import { homeMinimap } from "./minimap.js?v=14";
 import {
-  button, emptyState, fill, formatItemPath, h, itemRow, locationTile, mountShell, params, plural, thumb,
-} from "./ui.js?v=5";
+  button, emptyState, fill, formatItemPath, h, icon, itemRow, locationTile, mountShell, params, plural, thumb,
+} from "./ui.js?v=14";
 
 const { main } = mountShell({ title: "Search", activeTab: "search" });
 
@@ -10,24 +11,149 @@ let seq = 0; // ignore answers that arrive after a newer search
 let timer = null;
 let selectMode = false;
 let selected = new Set();
+let pinnedItem = null;
+let mapCache = null;
+let mapEl = null;
+const pinSlot = h("div", { class: "pin-map-slot" });
+
+function pinDetailsFor(item) {
+  const last = item.location_path?.[item.location_path.length - 1];
+  return {
+    label: item.name,
+    subLabel: last ? `${last.name} (${last.code})` : "",
+    href: `item.html?id=${item.id}`,
+  };
+}
+
+async function ensureMapCache() {
+  if (mapCache) return mapCache;
+  const [locations, floors] = await Promise.all([
+    api.locations.list(),
+    api.floors.list().catch(() => []),
+  ]);
+  mapCache = { locations, floors };
+  return mapCache;
+}
+
+async function renderPinSlot(scrollToMap = false) {
+  if (!pinnedItem) {
+    mapEl = null;
+    fill(pinSlot);
+    return;
+  }
+  const { locations, floors } = await ensureMapCache();
+  if (!pinnedItem) return;
+  const pinInfo = pinDetailsFor(pinnedItem);
+  if (!mapEl) {
+    mapEl = homeMinimap({
+      locations,
+      floors,
+      activeLocationId: pinnedItem.location_id,
+      pin: pinInfo,
+      title: `Pinned item: ${pinnedItem.name}`,
+    });
+  } else {
+    mapEl.setPin({ activeLocationId: pinnedItem.location_id, pin: pinInfo });
+  }
+
+  fill(
+    pinSlot,
+    h(
+      "div",
+      { class: "card pin-preview-bar" },
+      h(
+        "div",
+        { class: "pin-preview-info" },
+        h("div", { class: "pin-preview-title" }, icon("pin", 20), h("strong", {}, pinnedItem.name)),
+        h("div", { class: "muted small" }, formatItemPath(pinnedItem)),
+      ),
+      h(
+        "div",
+        { class: "row-actions" },
+        button("Open item", { href: `item.html?id=${pinnedItem.id}`, small: true, primary: true }),
+        button("Hide map", {
+          small: true,
+          onclick: () => {
+            pinnedItem = null;
+            renderPinSlot(false);
+            render();
+          },
+        }),
+      ),
+    ),
+    mapEl,
+  );
+  if (scrollToMap) {
+    pinSlot.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+async function togglePinItem(item) {
+  if (!item.location_id) return;
+  if (pinnedItem?.id === item.id) {
+    pinnedItem = null;
+    await renderPinSlot(false);
+    render();
+    return;
+  }
+  pinnedItem = item;
+  render();
+  await renderPinSlot(true);
+}
 
 const input = h("input", {
   type: "search", id: "q", placeholder: "For example: blanket, or BED-L1",
   autocomplete: "off", enterkeyhint: "search", "aria-label": "What are you looking for?",
 });
 const resultsBox = h("div", {});
+const selectToolbar = h("div", { class: "search-select-tools no-print" });
+const moveBarDock = h("div", { class: "bulk-move-bar bulk-move-bar-dock no-print", hidden: true });
+
+function mountMoveDock() {
+  const nav = document.getElementById("nav");
+  const app = document.querySelector(".app");
+  if (!nav || !app || moveBarDock.parentElement === app) return;
+  app.insertBefore(moveBarDock, nav);
+}
+
+function tearDownMoveDock() {
+  moveBarDock.remove();
+  moveBarDock.hidden = true;
+}
+
+function exitSelectMode() {
+  selectMode = false;
+  selected = new Set();
+  pinnedItem = null;
+  mapEl = null;
+  fill(pinSlot);
+  render();
+}
 
 // ---------- search ----------
 async function run(raw, { updateUrl = true } = {}) {
   const q = raw.trim();
   const mine = ++seq;
   if (updateUrl) history.replaceState(null, "", q ? `?q=${encodeURIComponent(q)}` : location.pathname);
-  if (!q) { result = null; selected = new Set(); render(); return; }
+  if (!q) {
+    result = null;
+    selected = new Set();
+    pinnedItem = null;
+    mapEl = null;
+    fill(pinSlot);
+    render();
+    return;
+  }
   try {
     const found = await api.search(q);
     if (mine !== seq) return;
     result = found;
     selected = new Set([...selected].filter((id) => found.items.some((i) => i.id === id)));
+    if (pinnedItem && !found.items.some((i) => i.id === pinnedItem.id)) {
+      pinnedItem = null;
+      mapEl = null;
+      fill(pinSlot);
+    }
     render();
   } catch (err) {
     if (mine !== seq) return;
@@ -45,7 +171,20 @@ function selectableRow(item) {
   const box = h("input", { type: "checkbox", "aria-label": `Choose ${item.name}` });
   box.checked = selected.has(item.id);
   box.addEventListener("change", () => {
-    if (box.checked) selected.add(item.id); else selected.delete(item.id);
+    if (box.checked) {
+      selected.add(item.id);
+      if (item.location_id) {
+        pinnedItem = item;
+        renderPinSlot(false);
+      }
+    } else {
+      selected.delete(item.id);
+      if (pinnedItem?.id === item.id) {
+        const lastPlacedId = [...selected].reverse().find((id) => result?.items.find((i) => i.id === id)?.location_id);
+        pinnedItem = lastPlacedId ? result?.items.find((i) => i.id === lastPlacedId) || null : null;
+        renderPinSlot(false);
+      }
+    }
     renderMoveBar();
   });
   return h(
@@ -55,23 +194,70 @@ function selectableRow(item) {
     thumb(item, { size: 84, fallback: "camera" }),
     h("div", { class: "row-text" },
       h("div", { class: "row-title" }, item.name, item.quantity > 1 ? h("span", { class: "muted" }, ` × ${item.quantity}`) : null),
-      h("div", { class: "row-where" }, formatItemPath(item))),
+      h("div", { class: "row-where" + (item.location_id ? "" : " unplaced") }, formatItemPath(item))),
   );
 }
 
-const moveBar = h("div", {});
+function moveButtonLabel(n) {
+  if (n > 1) return `Move all ${n} selected items`;
+  if (n === 1) return "Move 1 selected item";
+  return "Move selected items";
+}
+
+function renderSelectToolbar(items) {
+  if (!selectMode || !items.length) {
+    fill(selectToolbar);
+    return;
+  }
+  const setAll = (on) => {
+    if (on) {
+      selected = new Set(items.map((i) => i.id));
+      pinnedItem = items.find((i) => i.location_id) || null;
+      renderPinSlot(false);
+    } else {
+      selected = new Set();
+      pinnedItem = null;
+      fill(pinSlot);
+      mapEl = null;
+    }
+    render();
+  };
+  fill(
+    selectToolbar,
+    h(
+      "div",
+      { class: "actions row-actions" },
+      button("Tick all", { small: true, onclick: () => setAll(true) }),
+      button("Untick all", { small: true, onclick: () => setAll(false) }),
+      button("Cancel", { small: true, onclick: exitSelectMode }),
+    ),
+    selected.size === 0
+      ? h("p", { class: "muted small" }, "Tick items below. The Move button will stay at the bottom once you choose some.")
+      : null,
+  );
+}
+
 function renderMoveBar() {
-  if (!selectMode) { fill(moveBar); return; }
   const n = selected.size;
-  const go = button(n ? `Move ${plural(n, "item")}` : "Move items", {
-    primary: true, iconName: "box",
-    onclick: () => { location.href = `bulk-move.html?items=${[...selected].join(",")}`; },
+  if (!selectMode || n === 0) {
+    fill(moveBarDock);
+    tearDownMoveDock();
+    return;
+  }
+  mountMoveDock();
+  const go = button(moveButtonLabel(n), {
+    primary: true,
+    iconName: "box",
+    onclick: () => {
+      location.href = `bulk-move.html?items=${[...selected].join(",")}`;
+    },
   });
-  go.disabled = n === 0;
-  fill(moveBar,
-    h("p", { class: "muted", role: "status", "aria-live": "polite" }, n ? `${plural(n, "item")} chosen.` : "Tick the items you want to move."),
-    h("div", { class: "actions" }, go,
-      button("Cancel", { onclick: () => { selectMode = false; selected = new Set(); render(); } })));
+  fill(
+    moveBarDock,
+    h("p", { class: "muted", role: "status", "aria-live": "polite" }, `${plural(n, "item")} chosen.`),
+    h("div", { class: "actions" }, go, button("Cancel", { small: true, onclick: exitSelectMode })),
+  );
+  moveBarDock.hidden = false;
 }
 
 function render() {
@@ -79,12 +265,16 @@ function render() {
     fill(resultsBox,
       h("div", { class: "card" },
         h("h2", {}, "How to search"),
-        h("p", { class: "muted" }, "Type what you are looking for. Try a few words together, like “blanket loft”, or a label code like BED-L1.")));
+        h("p", { class: "muted" }, "Type what you are looking for — including items saved without a place. Try a few words together, like “blanket loft”, a label code like BED-L1, or “adhoc”.")));
+    renderSelectToolbar([]);
+    renderMoveBar();
     return;
   }
   const { items, places, item_total: itemTotal, place_total: placeTotal, query } = result;
   if (!items.length && !places.length) {
     fill(resultsBox, emptyState(`Nothing found for “${query}”. Try fewer words, or check the spelling.`));
+    renderSelectToolbar([]);
+    renderMoveBar();
     return;
   }
   fill(resultsBox,
@@ -99,14 +289,40 @@ function render() {
       ? [
           h("h2", { class: "section-title" }, "Things", h("span", { class: "count" }, `(${itemTotal})`)),
           !selectMode
-            ? h("div", { class: "actions row-actions" }, button("Choose items to move", { small: true, iconName: "box", onclick: () => { selectMode = true; render(); } }))
+            ? h(
+                "div",
+                { class: "actions row-actions" },
+                button("Choose items to move", {
+                  small: true,
+                  iconName: "box",
+                  onclick: () => {
+                    selectMode = true;
+                    render();
+                  },
+                }),
+              )
+            : selectToolbar,
+          pinSlot,
+          h(
+            "div",
+            { class: "list" },
+            items.map((i) =>
+              selectMode
+                ? selectableRow(i)
+                : itemRow(i, {
+                    isPinned: pinnedItem?.id === i.id,
+                    onPin: togglePinItem,
+                  }),
+            ),
+          ),
+          itemTotal > items.length
+            ? h("p", { class: "muted small" }, `Showing the first ${items.length}. Type more to narrow it down.`)
             : null,
-          h("div", { class: "list" }, items.map((i) => (selectMode ? selectableRow(i) : itemRow(i)))),
-          itemTotal > items.length ? h("p", { class: "muted small" }, `Showing the first ${items.length}. Type more to narrow it down.`) : null,
-          moveBar,
+          selectMode && selected.size > 0 ? h("div", { class: "bulk-move-dock-spacer", "aria-hidden": "true" }) : null,
         ]
       : null,
   );
+  renderSelectToolbar(items);
   renderMoveBar();
 }
 

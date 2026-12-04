@@ -1,6 +1,6 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { API_BASE } from "./api.js?v=5";
+import { api, mediaUrl } from "./api.js?v=14";
 
 export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -30,8 +30,20 @@ export function fill(parent, ...children) {
 export const params = new URLSearchParams(location.search);
 export const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
-// Kinds of cabinet offered on the add and edit screens.
-export const CABINET_TYPES = ["Cabinet", "Wardrobe", "Cupboard", "Drawer", "Shelf", "Box", "Other"];
+// Kinds of cabinet / interior furniture offered on the add, edit, and map screens.
+export const CABINET_TYPES = [
+  "Cabinet",
+  "Wardrobe",
+  "Cupboard",
+  "Drawer",
+  "Shelf",
+  "Table",
+  "Desk",
+  "Sofa",
+  "Bed",
+  "Box",
+  "Other",
+];
 
 // ---------- text size (remembered on this device) ----------
 const TEXT_SIZES = [
@@ -77,6 +89,25 @@ const ICONS = {
   scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/>',
   map: '<polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/>',
   print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.5"/>',
+  eye: '<path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M17.9 17.9A10.9 10.9 0 0 1 12 19c-6.2 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9"/><path d="M9.9 4.2A10.7 10.7 0 0 1 12 4c6.2 0 10 7 10 7a18.5 18.5 0 0 1-2.2 3.2"/><path d="M1 1l22 22"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3"/><path d="M17 6l3 3"/><path d="M14 9l2 2"/>',
+  rotateLeft: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  rotateRight: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  shelf: '<path d="M4 4v16M20 4v16M4 8h16M4 14h16M4 19h16"/>',
+  table: '<path d="M3 9h18"/><path d="M5 9v10M19 9v10"/><path d="M3 7h18v2H3z"/>',
+  sofa: '<path d="M4 12V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/><rect x="2" y="11" width="20" height="6" rx="2"/><path d="M5 17v3M19 17v3"/>',
+  bed: '<path d="M3 7v12M21 11v8M3 15h18"/><path d="M3 11h18v4H3z"/><rect x="5" y="8" width="5" height="3" rx="1"/>',
+  save:
+    '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
+  fit: '<path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/>',
+  pin: '<path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.6"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  settings:
+    '<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 
 export function icon(name, size = 22) {
@@ -87,8 +118,17 @@ export function icon(name, size = 22) {
   });
 }
 
-export const locationIconName = (loc) =>
-  loc.kind === "room" ? "door" : loc.position === "Loft" ? "loft" : loc.position === "Wall" ? "wall" : "box";
+export function locationIconName(loc) {
+  if (loc.kind === "room") return "door";
+  const t = (loc.type || "").toLowerCase();
+  if (t === "shelf") return "shelf";
+  if (t === "table" || t === "desk") return "table";
+  if (t === "sofa") return "sofa";
+  if (t === "bed") return "bed";
+  if (loc.position === "Loft") return "loft";
+  if (loc.position === "Wall") return "wall";
+  return "box";
+}
 
 export function thumbTone(entity, fallback) {
   if (entity?.kind === "room" || fallback === "door") return "tone-room";
@@ -113,7 +153,7 @@ export function thumb(
     box.append(
       h("img", {
         class: imgClass || null,
-        src: API_BASE + entity.thumb_url,
+        src: mediaUrl(entity.thumb_url),
         alt: alt || "",
         width: size,
         height: size,
@@ -127,7 +167,7 @@ export function thumb(
       const open = (e) => {
         e.preventDefault();
         e.stopPropagation();
-        openPhotoSheet(API_BASE + (fullUrl || entity.thumb_url), alt || entity.name || "Photo", {
+        openPhotoSheet(mediaUrl(fullUrl || entity.thumb_url), alt || entity.name || "Photo", {
           onChangeFile,
           onRemove,
         });
@@ -168,9 +208,12 @@ export function thumb(
 export const codeChip = (code, position = null) =>
   h("span", { class: "code-chip" + (position ? ` pos-${position.toLowerCase()}` : "") }, code);
 
+export const UNPLACED_ITEM_LABEL = "No place assigned yet";
+
 // ---------- list pieces ----------
 export function formatItemPath(item) {
   const steps = (item.location_path || []).map((p) => (p.code ? `${p.name} (${p.code})` : p.name));
+  if (!steps.length) return UNPLACED_ITEM_LABEL;
   if (item.floor_name) steps.unshift(item.floor_name);
   return steps.join(" › ");
 }
@@ -191,7 +234,7 @@ export function locationTile(loc) {
       "div",
       { class: `thumb tile-media ${tone}` + (hasImg ? " has-img" : " empty") },
       hasImg
-        ? h("img", { src: API_BASE + imgSrc, alt: loc.name, loading: "lazy" })
+        ? h("img", { src: mediaUrl(imgSrc), alt: loc.name, loading: "lazy" })
         : icon(fallback, 36),
     ),
     h(
@@ -204,24 +247,51 @@ export function locationTile(loc) {
   );
 }
 
-export function itemRow(item, { showWhere = true } = {}) {
+export function itemRow(item, { showWhere = true, onPin = null, isPinned = false } = {}) {
+  const hasPlace = Boolean(item.location_id && item.location_path?.length);
   const where = formatItemPath(item);
-  return h(
-    "a",
-    { class: "row", href: `item.html?id=${item.id}` },
-    thumb(item, { size: 84, fallback: "camera" }),
+  const textCol = h(
+    "div",
+    { class: "row-text" },
     h(
       "div",
-      { class: "row-text" },
-      h(
-        "div",
-        { class: "row-title" },
-        item.name,
-        item.quantity > 1 ? h("span", { class: "qty-pill" }, ` × ${item.quantity}`) : null,
-      ),
-      showWhere && where ? h("div", { class: "row-where" }, where) : null,
+      { class: "row-title" },
+      item.name,
+      item.quantity > 1 ? h("span", { class: "qty-pill" }, ` × ${item.quantity}`) : null,
     ),
-    icon("chevron", 20),
+    showWhere && where ? h("div", { class: "row-where" + (hasPlace ? "" : " unplaced") }, where) : null,
+  );
+  if (!onPin || !hasPlace) {
+    return h(
+      "a",
+      { class: "row", href: `item.html?id=${item.id}` },
+      thumb(item, { size: 84, fallback: "camera" }),
+      textCol,
+      icon("chevron", 20),
+    );
+  }
+  return h(
+    "div",
+    { class: "row row-with-pin" + (isPinned ? " is-pinned" : "") },
+    h(
+      "a",
+      { class: "row-main-link", href: `item.html?id=${item.id}` },
+      thumb(item, { size: 84, fallback: "camera" }),
+      textCol,
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn small row-pin-btn" + (isPinned ? " active" : ""),
+        "aria-pressed": String(Boolean(isPinned)),
+        "aria-label": isPinned ? `Hide ${item.name} on map` : `Show ${item.name} on map`,
+        title: isPinned ? "Pinned on map" : "Show on map",
+        onclick: () => onPin(item),
+      },
+      icon("pin", 18),
+      h("span", { class: "row-pin-label" }, isPinned ? "Pinned" : "Map"),
+    ),
   );
 }
 
@@ -271,6 +341,42 @@ export function field(label, control, help) {
   return h("div", { class: "field" }, h("label", {}, label), control, help ? h("div", { class: "help" }, help) : null);
 }
 
+// Password box with a big "Show" / "Hide" button so typing on a phone is easy to check.
+export function passwordField(label, { id = null, placeholder = "", autocomplete = "current-password", help = null } = {}) {
+  let shown = false;
+  const input = h("input", {
+    type: "password",
+    id,
+    placeholder,
+    autocomplete,
+    autocapitalize: "none",
+    autocorrect: "off",
+    spellcheck: "false",
+  });
+  const toggleBtn = h("button", {
+    type: "button",
+    class: "btn small pw-toggle",
+    "aria-pressed": "false",
+    "aria-label": "Show password",
+  });
+  const paintToggle = () => {
+    input.type = shown ? "text" : "password";
+    toggleBtn.setAttribute("aria-pressed", String(shown));
+    toggleBtn.setAttribute("aria-label", shown ? "Hide password" : "Show password");
+    fill(toggleBtn, icon(shown ? "eyeOff" : "eye", 20), shown ? "Hide" : "Show");
+  };
+  toggleBtn.addEventListener("click", () => {
+    shown = !shown;
+    paintToggle();
+    input.focus();
+  });
+  paintToggle();
+  const row = h("div", { class: "pw-row" }, input, toggleBtn);
+  const labelEl = h("label", id ? { for: id } : {}, label);
+  const wrap = h("div", { class: "field" }, labelEl, row, help ? h("div", { class: "help" }, help) : null);
+  return { element: wrap, input, getValue: () => input.value };
+}
+
 // Red box for form problems; call box.show("message").
 export function errorBox() {
   const box = h("div", { class: "notice error", role: "alert", hidden: true });
@@ -287,7 +393,11 @@ export async function submitWith(event, err, work) {
   const original = btn ? [...btn.childNodes] : [];
   if (btn) {
     btn.disabled = true;
-    fill(btn, "Saving…"); // visible progress; the page changes or the old label returns below
+    if (btn.classList.contains("btn-icon")) {
+      fill(btn, h("span", { class: "loading-spinner btn-spinner", "aria-hidden": "true" }));
+    } else {
+      fill(btn, "Saving…"); // visible progress; the page changes or the old label returns below
+    }
   }
   try {
     await work();
@@ -342,12 +452,22 @@ export function emptyState(message, ...actions) {
   return h("div", { class: "empty-state" }, h("p", {}, message), ...actions);
 }
 
-export const button = (label, { href, primary = false, danger = false, small = false, iconName, onclick, type } = {}) => {
-  const cls = "btn" + (primary ? " primary" : "") + (danger ? " danger" : "") + (small ? " small" : "");
-  const kids = [iconName ? icon(iconName, 20) : null, label];
+export const button = (
+  label,
+  { href, primary = false, danger = false, small = false, iconName, onclick, type, iconOnly = false } = {},
+) => {
+  const cls =
+    "btn" +
+    (primary ? " primary" : "") +
+    (danger ? " danger" : "") +
+    (small || iconOnly ? " small" : "") +
+    (iconOnly ? " btn-icon" : "");
+  const iconSize = 20;
+  const kids = iconOnly ? [icon(iconName, iconSize)] : [iconName ? icon(iconName, iconSize) : null, label];
+  const a11y = iconOnly ? { "aria-label": label, title: label } : {};
   return href
-    ? h("a", { class: cls, href }, ...kids)
-    : h("button", { class: cls, type: type || "button", onclick }, ...kids);
+    ? h("a", { class: cls, href, ...a11y }, ...kids)
+    : h("button", { class: cls, type: type || "button", onclick, ...a11y }, ...kids);
 };
 
 // ---------- photos ----------
@@ -415,13 +535,13 @@ export function openPhotoSheet(
 export const photoImg = (url, alt, { size = 72 } = {}) =>
   h("img", {
     class: "photo-big",
-    src: API_BASE + url,
+    src: mediaUrl(url),
     alt,
     width: size,
     height: size,
     loading: "lazy",
     title: "Tap to view full photo",
-    onclick: () => openPhotoSheet(API_BASE + url, alt),
+    onclick: () => openPhotoSheet(mediaUrl(url), alt),
   });
 
 // A button that opens the phone's camera / gallery. onFiles(files) runs with the chosen pictures.
@@ -505,7 +625,111 @@ function textSizeControl() {
   return wrap;
 }
 
-export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home" }) {
+function burgerMenuControl() {
+  let open = false;
+  const isAdminPage = /(?:^|\/)admin\.html$/i.test(location.pathname);
+  const signOutSlot = h("div", {});
+
+  const closeMenu = () => {
+    if (!open) return;
+    open = false;
+    popup.hidden = true;
+    burgerBtn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+
+  const onOutside = (e) => {
+    if (!wrap.contains(e.target)) closeMenu();
+  };
+
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeMenu();
+      burgerBtn.focus();
+    }
+  };
+
+  const toggleMenu = () => {
+    if (open) {
+      closeMenu();
+      return;
+    }
+    open = true;
+    popup.hidden = false;
+    burgerBtn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", onOutside, true);
+    document.addEventListener("keydown", onKey, true);
+  };
+
+  const burgerBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "size-btn burger-btn",
+      "aria-label": "Menu",
+      title: "Menu",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      onclick: toggleMenu,
+    },
+    icon("menu", 22),
+  );
+
+  const popup = h(
+    "div",
+    { class: "burger-popup", role: "menu", hidden: true },
+    h(
+      "a",
+      {
+        class: "burger-item" + (isAdminPage ? " active" : ""),
+        role: "menuitem",
+        href: "admin.html",
+        onclick: closeMenu,
+      },
+      icon("settings", 20),
+      h("span", {}, "Admin"),
+    ),
+    signOutSlot,
+  );
+
+  api.auth
+    .status()
+    .then((st) => {
+      if (st && !st.home_network && st.authenticated) {
+        fill(
+          signOutSlot,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "burger-item danger",
+              role: "menuitem",
+              onclick: async () => {
+                closeMenu();
+                const ok = await confirmSheet(
+                  "Sign out on this device? You will need your home password next time.",
+                  { confirmLabel: "Sign out" },
+                );
+                if (!ok) return;
+                await api.auth.logout();
+                location.replace("login.html");
+              },
+            },
+            icon("lock", 20),
+            h("span", {}, "Sign out"),
+          ),
+        );
+      }
+    })
+    .catch(() => {});
+
+  const wrap = h("div", { class: "burger-menu-wrap" }, burgerBtn, popup);
+  return wrap;
+}
+
+export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home", hideTabs = false }) {
   const header = document.getElementById("header");
   const main = document.getElementById("main");
   const nav = document.getElementById("nav");
@@ -529,7 +753,12 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
       "div",
       { class: "header-top" },
       backHref ? h("a", { class: "back", href: backHref }, icon("back", 22), "Back") : h("span", {}),
-      textSizeControl(),
+      h(
+        "div",
+        { class: "header-actions" },
+        textSizeControl(),
+        hideTabs ? null : burgerMenuControl(),
+      ),
     ),
     h("h1", {}, title),
     crumbs && crumbs.length
@@ -540,22 +769,27 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
           crumbs.map((c, i) =>
             i === crumbs.length - 1
               ? h("span", { class: "crumb current", "aria-current": "page" }, c.name)
-              : h("a", { class: "crumb", href: `location.html?id=${c.id}` }, c.name),
+              : h("a", { class: "crumb", href: c.href || `location.html?id=${c.id}` }, c.name),
           ),
         )
       : null,
   );
 
-  fill(nav, 
-    ...TABS.map((t) =>
-      h(
-        "a",
-        { class: "tab" + (t.key === activeTab ? " active" : ""), href: t.href, "aria-current": t.key === activeTab ? "page" : null },
-        icon(t.icon, 26),
-        t.label,
+  nav.hidden = Boolean(hideTabs);
+  if (hideTabs) {
+    fill(nav);
+  } else {
+    fill(nav, 
+      ...TABS.map((t) =>
+        h(
+          "a",
+          { class: "tab" + (t.key === activeTab ? " active" : ""), href: t.href, "aria-current": t.key === activeTab ? "page" : null },
+          icon(t.icon, 26),
+          t.label,
+        ),
       ),
-    ),
-  );
+    );
+  }
   return { main };
 }
 

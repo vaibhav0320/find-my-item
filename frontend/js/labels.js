@@ -1,5 +1,5 @@
-import { API_BASE, api } from "./api.js?v=5";
-import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=5";
+import { api, mediaUrl } from "./api.js?v=14";
+import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=14";
 
 const singleId = Number(params.get("id")) || null;
 const { main } = mountShell({
@@ -44,7 +44,7 @@ function labelCard(loc) {
     { class: "print-label" + (isLoft ? " xl" : "") },
     h("img", {
       class: "qr",
-      src: `${API_BASE}${loc.qr_url}?box_size=${isLoft ? 14 : 10}`,
+      src: mediaUrl(`${loc.qr_url}?box_size=${isLoft ? 14 : 10}`),
       alt: `QR code for ${loc.code}`,
     }),
     h("div", { class: "label-code" }, loc.code),

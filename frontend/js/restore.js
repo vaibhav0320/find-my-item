@@ -1,10 +1,10 @@
 // Bring a place back under the code already printed on its label (used after data loss, so labels
 // never have to be reprinted). Opened with ?code=BED-1.1 (and &back=<code> while parents are restored first).
-import { api } from "./api.js?v=5";
+import { api } from "./api.js?v=14";
 import {
   CABINET_TYPES, button, codeChip, emptyState, errorBox, field, h, mountShell, params, photoPicker, pillGroup,
   showError, submitWith, fill,
-} from "./ui.js?v=5";
+} from "./ui.js?v=14";
 
 const { main } = mountShell({ title: "Bring a place back", activeTab: "scan", backHref: "scan.html" });
 

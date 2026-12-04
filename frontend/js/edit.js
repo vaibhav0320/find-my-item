@@ -1,11 +1,11 @@
 // Change the details of an existing item (?item=ID) or place (?place=ID).
 // Photos are changed on the item / place page itself; label codes and positions never change.
-import { api } from "./api.js?v=5";
+import { api } from "./api.js?v=14";
 import {
-  CABINET_TYPES, button, codeChip, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
+  CABINET_TYPES, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
   showError, stepper, submitWith, thumb,
-} from "./ui.js?v=5";
-import { placePicker } from "./placepicker.js?v=5";
+} from "./ui.js?v=14";
+import { placePicker } from "./placepicker.js?v=14";
 
 const itemId = Number(params.get("item")) || null;
 const placeId = Number(params.get("place")) || null;
@@ -21,14 +21,26 @@ const cancelButton = (href) => button("Cancel", { href });
 async function editItem() {
   const [item, locations] = await Promise.all([api.items.get(itemId), api.locations.list()]);
   const back = `item.html?id=${item.id}`;
-  mountShell({ title: "Change item", backHref: back, crumbs: item.location_path, activeTab: "home" });
+  const hasPlace = Boolean(item.location_id && item.location_path?.length);
+  mountShell({
+    title: "Change item",
+    backHref: back,
+    crumbs: hasPlace ? item.location_path : [{ name: "All items", href: "items.html" }, { name: item.name, href: back }],
+    activeTab: "home",
+  });
 
   const name = h("input", { type: "text", value: item.name, autocomplete: "off", maxlength: "120" });
   const notes = h("textarea", { maxlength: "1000", placeholder: "Anything that helps you remember (optional)" });
   notes.value = item.description || "";
   const tags = h("input", { type: "text", value: item.tags.join(", "), placeholder: "For example: winter, bedding (optional)", autocapitalize: "none", autocorrect: "off", autocomplete: "off", enterkeyhint: "done" });
   const qty = stepper(item.quantity);
-  const where = placePicker({ locations, selectedId: item.location_id });
+  const where = placePicker({
+    locations,
+    selectedId: item.location_id,
+    allowNone: true,
+    selectNone: !hasPlace,
+    noneLabel: "No specific place yet (adhoc)",
+  });
   const err = errorBox();
 
   fill(
@@ -39,20 +51,19 @@ async function editItem() {
       {
         onsubmit: (e) => submitWith(e, err, async () => {
           if (!name.value.trim()) throw new Error("Please type what the item is called.");
-          const destination = where.getId();
-          if (!destination) throw new Error("Please choose where the item is kept.");
+          if (!where.hasChoice()) throw new Error("Please choose where the item is kept.");
           await api.items.update(item.id, {
             name: name.value.trim(),
             description: notes.value.trim() || null,
             quantity: qty.get(),
             tags: tags.value.split(",").map((t) => t.trim()).filter(Boolean),
-            location_id: destination,
+            location_id: where.getId(),
           });
           location.href = back;
         }),
       },
       field("What is it called?", name),
-      field("Where is it kept?", where.element, "Choose a different place if you have moved it."),
+      field("Where is it kept?", where.element, "Choose a place, or leave it with no specific place yet."),
       h("div", { class: "field" }, h("div", { class: "label" }, "How many?"), qty.element),
       field("Notes", notes),
       field("Tags", tags, "Words that help search later. Separate with commas."),
@@ -103,7 +114,33 @@ async function editPlace() {
         h("p", { class: "muted small" }, "The code stays the same, so labels you have already printed keep working."),
       ),
       err,
-      h("div", { class: "actions" }, button("Save changes", { primary: true, type: "submit", iconName: "edit" }), cancelButton(back)),
+      h(
+        "div",
+        { class: "actions" },
+        button("Save changes", { primary: true, type: "submit", iconName: "edit" }),
+        cancelButton(back),
+      ),
+      h(
+        "div",
+        { class: "actions" },
+        button("Remove this place", {
+          danger: true,
+          iconName: "trash",
+          onclick: async () => {
+            const ok = await confirmSheet(
+              `Remove "${loc.name}"? This cannot be undone.`,
+              { confirmLabel: "Remove it", danger: true },
+            );
+            if (!ok) return;
+            try {
+              await api.locations.remove(loc.id);
+              location.href = loc.parent_id ? `location.html?id=${loc.parent_id}` : "index.html";
+            } catch (ex) {
+              err.show(ex.message || String(ex));
+            }
+          },
+        }),
+      ),
     ),
   );
 }

@@ -29,6 +29,7 @@ def ensure_location_columns(target_engine) -> None:
         "plan_y": "INTEGER",
         "plan_w": "INTEGER",
         "plan_h": "INTEGER",
+        "plan_rot": "INTEGER",
         "door_side": "VARCHAR",
         "door_offset": "INTEGER",
         "doors_json": "TEXT",
@@ -54,12 +55,86 @@ def ensure_floor_columns(target_engine) -> None:
                 conn.execute(text(f"ALTER TABLE floor ADD COLUMN {col_name} {col_type}"))
 
 
+def ensure_appconfig_columns(target_engine) -> None:
+    """Add newer optional columns to an existing AppConfig table without losing data."""
+    inspector = inspect(target_engine)
+    if "appconfig" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("appconfig")}
+    wanted = {
+        "map_max_zoom": "REAL DEFAULT 2.5",
+        "photo_max_px": "INTEGER DEFAULT 1600",
+        "photo_quality": "INTEGER DEFAULT 85",
+    }
+    with target_engine.begin() as conn:
+        for col_name, col_type in wanted.items():
+            if col_name not in existing:
+                conn.execute(text(f"ALTER TABLE appconfig ADD COLUMN {col_name} {col_type}"))
+
+
+def ensure_item_nullable_location(target_engine) -> None:
+    """Allow adhoc items without a place (`location_id IS NULL`) on older SQLite databases."""
+    inspector = inspect(target_engine)
+    if "item" not in inspector.get_table_names():
+        return
+    loc_col = next((c for c in inspector.get_columns("item") if c["name"] == "location_id"), None)
+    if loc_col is None or loc_col.get("nullable", True):
+        return
+    if not str(target_engine.url).startswith("sqlite"):
+        with target_engine.begin() as conn:
+            conn.execute(text("ALTER TABLE item ALTER COLUMN location_id DROP NOT NULL"))
+        return
+
+    raw_conn = target_engine.raw_connection()
+    try:
+        cur = raw_conn.cursor()
+        fk_row = cur.execute("PRAGMA foreign_keys").fetchone()
+        fk_was_on = bool(fk_row and fk_row[0])
+        if fk_was_on:
+            cur.execute("PRAGMA foreign_keys=OFF")
+        cur.execute("BEGIN")
+        cur.execute(
+            """
+            CREATE TABLE item__new (
+                id INTEGER NOT NULL PRIMARY KEY,
+                name VARCHAR NOT NULL,
+                description VARCHAR,
+                quantity INTEGER NOT NULL,
+                tags VARCHAR NOT NULL,
+                location_id INTEGER REFERENCES location (id),
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            )
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO item__new (id, name, description, quantity, tags, location_id, created_at, updated_at)
+            SELECT id, name, description, quantity, tags, location_id, created_at, updated_at FROM item
+            """
+        )
+        cur.execute("DROP TABLE item")
+        cur.execute("ALTER TABLE item__new RENAME TO item")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_item_name ON item (name)")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_item_location_id ON item (location_id)")
+        raw_conn.commit()
+        if fk_was_on:
+            cur.execute("PRAGMA foreign_keys=ON")
+    except Exception:
+        raw_conn.rollback()
+        raise
+    finally:
+        raw_conn.close()
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (registers tables)
 
     SQLModel.metadata.create_all(engine)
     ensure_location_columns(engine)
     ensure_floor_columns(engine)
+    ensure_appconfig_columns(engine)
+    ensure_item_nullable_location(engine)
 
 
 def get_session() -> Iterator[Session]:

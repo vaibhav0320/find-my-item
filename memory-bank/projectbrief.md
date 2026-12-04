@@ -14,4 +14,4 @@ Self-hosted home organizer, written in Python, run on the owner's laptop on the 
 - Later (out of scope now): Android/iOS app, AI features (photo -> item details), room sketch.
 
 ## Decisions
-FastAPI, SQLite, laptop deployment, no auth (trusted LAN), arbitrary nesting, letter-style codes.
+FastAPI, SQLite, laptop or single-container Docker/cloud deployment, passwordless on trusted home Wi-Fi + shared household password on public internet / cloud (`FMI_AUTH_MODE=home_bypass|always`), arbitrary nesting, letter-style codes.

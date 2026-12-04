@@ -1,4 +1,5 @@
 import io
+from urllib.parse import quote
 
 import qrcode
 from qrcode.constants import ERROR_CORRECT_M
@@ -16,12 +17,20 @@ def scan_url(loc: Location) -> str:
     return f"/l/{loc.code}"
 
 
+def _frontend_base() -> str:
+    return settings.public_frontend_url.rstrip("/")
+
+
 def frontend_location_url(loc: Location) -> str:
-    return f"{settings.public_frontend_url.rstrip('/')}/location.html?id={loc.id}"
+    return f"{_frontend_base()}/location.html?id={loc.id}"
 
 
 def frontend_restore_url(code: str) -> str:
-    return f"{settings.public_frontend_url.rstrip('/')}/restore.html?code={code}"
+    return f"{_frontend_base()}/restore.html?code={quote(code, safe='')}"
+
+
+def frontend_login_scan_url(token: str) -> str:
+    return f"{_frontend_base()}/login.html?scan={quote(token.strip(), safe='')}"
 
 
 def make_qr_png(data: str, box_size: int = 10) -> bytes:

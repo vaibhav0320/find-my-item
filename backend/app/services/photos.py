@@ -14,13 +14,34 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
+from sqlmodel import Session
 
 from ..config import settings
+from ..models import AppConfig
+from ..schemas import (
+    DEFAULT_PHOTO_MAX_PX,
+    DEFAULT_PHOTO_QUALITY,
+    MAX_PHOTO_MAX_PX,
+    MAX_PHOTO_QUALITY,
+    MIN_PHOTO_MAX_PX,
+    MIN_PHOTO_QUALITY,
+)
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-FULL_MAX_PX = 1600
+FULL_MAX_PX = DEFAULT_PHOTO_MAX_PX
+FULL_QUALITY = DEFAULT_PHOTO_QUALITY
 THUMB_PX = 160
 _CACHE_FOREVER = {"Cache-Control": "public, max-age=31536000, immutable"}
+
+
+def get_photo_settings(session: Session) -> tuple[int, int]:
+    """Return active (photo_max_px, photo_quality) from AppConfig with safe clamping."""
+    row = session.get(AppConfig, 1)
+    raw_px = row.photo_max_px if row and row.photo_max_px is not None else FULL_MAX_PX
+    raw_q = row.photo_quality if row and row.photo_quality is not None else FULL_QUALITY
+    max_px = max(MIN_PHOTO_MAX_PX, min(MAX_PHOTO_MAX_PX, int(raw_px)))
+    quality = max(MIN_PHOTO_QUALITY, min(MAX_PHOTO_QUALITY, int(raw_q)))
+    return max_px, quality
 
 
 def thumb_rel(rel: str) -> str:
@@ -32,7 +53,14 @@ def version(rel: str) -> str:
     return Path(rel).stem.rsplit("-", 1)[-1]
 
 
-def save_upload(upload: UploadFile, subdir: str, stem: str) -> str:
+def save_upload(
+    upload: UploadFile,
+    subdir: str,
+    stem: str,
+    *,
+    max_px: int = FULL_MAX_PX,
+    quality: int = FULL_QUALITY,
+) -> str:
     """Store an uploaded picture and return its path relative to media_dir."""
     raw = upload.file.read(MAX_UPLOAD_BYTES + 1)
     if not raw:
@@ -47,13 +75,16 @@ def save_upload(upload: UploadFile, subdir: str, stem: str) -> str:
             422, "That file is not a picture we can use. Please choose a photo (JPG or PNG)."
         )
 
+    safe_px = max(MIN_PHOTO_MAX_PX, min(MAX_PHOTO_MAX_PX, int(max_px)))
+    safe_quality = max(MIN_PHOTO_QUALITY, min(MAX_PHOTO_QUALITY, int(quality)))
+
     full = image.copy()
-    full.thumbnail((FULL_MAX_PX, FULL_MAX_PX))
+    full.thumbnail((safe_px, safe_px), Image.Resampling.LANCZOS)
     thumb = ImageOps.fit(image, (THUMB_PX, THUMB_PX), Image.Resampling.LANCZOS)
 
     rel = f"{subdir}/{stem}-{uuid.uuid4().hex[:8]}.jpg"
     (settings.media_dir / subdir).mkdir(parents=True, exist_ok=True)
-    full.save(settings.media_dir / rel, "JPEG", quality=85, optimize=True)
+    full.save(settings.media_dir / rel, "JPEG", quality=safe_quality, optimize=True)
     thumb.save(settings.media_dir / thumb_rel(rel), "JPEG", quality=80)
     return rel
 

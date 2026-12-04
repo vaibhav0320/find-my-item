@@ -1,9 +1,36 @@
-// Home floor map (3D isometric cutaway view) + shared floor-plan geometry helpers.
-// - Shows the floor list to choose from and the interactive 3D map (plus a compact "Edit map" link on Home).
-// - Tap any room on the map to open that room directly; tap any stairs to jump to the connected floor.
-// - On a Place or Item page, the current room and cabinet are marked "You are here".
-// - Room placement, multi-door editing, directional stairs, and floor management live in map.html (js/map.js).
-import { button, fill, h } from "./ui.js?v=5";
+// Home floor map (rotatable 3D isometric cutaway view) + shared floor-plan geometry helpers.
+// - Shows the floor list, Lock/Rotate control (Locked by default), bounded pinch-to-zoom (up to Admin panel max zoom) + −/+ controls, and interactive 3D map.
+// - When Unlocked, drag left/right on the 3D map (or use ↺ 45° / ↻ 45° / Reset buttons) to rotate smoothly through 360°.
+// - Front-facing walls automatically lower as cutaway walls so shelves, tables, sofas, beds, and doors on all 4 walls are visible.
+// - Tap any room floor or 3D furniture/shelf/cabinet to open that place; tap any stairs to jump to the connected floor.
+import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings } from "./api.js?v=14";
+import { button, fill, h, icon } from "./ui.js?v=14";
+
+export const MIN_ZOOM = 1;
+export const ZOOM_STEP = 0.25;
+
+export function sanitizeMaxZoom(maxZoom = DEFAULT_APP_SETTINGS.map_max_zoom) {
+  const num = Number(maxZoom);
+  if (!Number.isFinite(num)) return DEFAULT_APP_SETTINGS.map_max_zoom;
+  return Math.min(4.0, Math.max(MIN_ZOOM, Math.round(num * 100) / 100));
+}
+
+export function clampZoom(scale, maxZoom = DEFAULT_APP_SETTINGS.map_max_zoom) {
+  const effMax = sanitizeMaxZoom(maxZoom);
+  const num = Number(scale);
+  if (!Number.isFinite(num)) return MIN_ZOOM;
+  const bounded = Math.min(effMax, Math.max(MIN_ZOOM, Math.round(num * 1000) / 1000));
+  return bounded - MIN_ZOOM < 0.02 ? MIN_ZOOM : bounded;
+}
+
+export function computeZoomScroll({ prevScale, nextScale, scrollLeft = 0, scrollTop = 0, focalX = 0, focalY = 0 }) {
+  if (!prevScale || nextScale <= MIN_ZOOM + 0.001) return { scrollLeft: 0, scrollTop: 0 };
+  const ratio = nextScale / prevScale;
+  return {
+    scrollLeft: Math.max(0, (scrollLeft + focalX) * ratio - focalX),
+    scrollTop: Math.max(0, (scrollTop + focalY) * ratio - focalY),
+  };
+}
 
 export const GRID_W = 40;
 export const GRID_H = 28;
@@ -20,18 +47,34 @@ export const SIDES = [
   { key: "W", label: "Left" },
 ];
 
+export const DOOR_WIDTHS = [
+  { key: 2, label: "Narrow (2)" },
+  { key: 3, label: "Standard (3)" },
+  { key: 4, label: "Wide (4)" },
+];
+
 export const DOOR_SVG =
   '<svg viewBox="0 0 2 2" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="0.15" stroke-linecap="round">' +
   '<path d="M0 2V0"/><path d="M0 0A2 2 0 0 1 2 2" stroke-dasharray="0.3 0.24"/></svg>';
 export const STAIRS_SVG =
   '<svg viewBox="0 0 3 4" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="0.12">' +
   '<rect x="0.06" y="0.06" width="2.88" height="3.88"/><path d="M0 0.8H3M0 1.6H3M0 2.4H3M0 3.2H3"/></svg>';
+export const STAIRS_SVG_EW =
+  '<svg viewBox="0 0 4 3" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="0.12">' +
+  '<rect x="0.06" y="0.06" width="3.88" height="2.88"/><path d="M0.8 0V3M1.6 0V3M2.4 0V3M3.2 0V3"/></svg>';
+export const stairsSvgFor = (rot = 0) => (rot === 90 || rot === 270 ? STAIRS_SVG_EW : STAIRS_SVG);
 
 // 30-degree isometric projection constants (SVG user units per grid square)
 const ISO_X = 17.32;
 const ISO_Y = 10;
 const ISO_Z = 16.5;
+const S_X = ISO_X * Math.SQRT2;
+const S_Y = ISO_Y * Math.SQRT2;
+const DEFAULT_YAW_DEG = 45;
+const YAW_STORAGE_KEY = "fmi_map_yaw_deg";
+
 const WALL_H = 2.24;
+const WALL_CUT_H = 0.56;
 const WALL_T = 0.28;
 const DOOR_H = 2.08;
 
@@ -51,6 +94,29 @@ function svgEl(tag, attrs = {}, ...children) {
     }
   }
   return node;
+}
+
+function normalizeYaw(deg) {
+  const n = Number(deg);
+  if (!Number.isFinite(n)) return DEFAULT_YAW_DEG;
+  return ((n % 360) + 360) % 360;
+}
+
+function savedYaw() {
+  try {
+    const raw = localStorage.getItem(YAW_STORAGE_KEY);
+    return raw !== null ? normalizeYaw(Number(raw)) : DEFAULT_YAW_DEG;
+  } catch {
+    return DEFAULT_YAW_DEG;
+  }
+}
+
+function persistYaw(deg) {
+  try {
+    localStorage.setItem(YAW_STORAGE_KEY, String(Math.round(normalizeYaw(deg))));
+  } catch {
+    // private mode / storage disabled: ignore
+  }
 }
 
 // ---------- pure geometry (shared with js/map.js) ----------
@@ -75,28 +141,40 @@ export function findFreeSpot(taken, sizes = AUTO_SIZES) {
 
 export const wallLength = (e, side) => (side === "N" || side === "S" ? e.w : e.h);
 export const doorWidthForWall = (wallLen) => Math.min(DOOR, Math.max(1, wallLen));
+export const doorSpanFor = (door, wallLen) => {
+  const maxW = Math.max(1, wallLen);
+  if (Number.isInteger(door?.width) && door.width >= 1) return Math.min(door.width, maxW);
+  return doorWidthForWall(maxW);
+};
 
-function validOffsetsOnWall(wLen, dLen, existingOffsets) {
+function spansOverlap(offA, lenA, offB, lenB) {
+  return offA < offB + lenB && offB < offA + lenA;
+}
+
+function validOffsetsOnWall(wLen, dLen, existingSpans) {
   const max = Math.max(0, wLen - dLen);
   const out = [];
   for (let off = 0; off <= max; off++) {
-    if (!existingOffsets.some((o) => off < o + dLen && o < off + dLen)) out.push(off);
+    if (!existingSpans.some((sp) => spansOverlap(off, dLen, sp.offset, sp.len))) out.push(off);
   }
   return out;
 }
 
-function evenOffsets(wLen, dLen, count) {
-  const slack = Math.max(0, wLen - count * dLen);
+function evenSpanOffsets(wLen, lengths) {
+  const total = lengths.reduce((s, n) => s + n, 0);
+  const slack = Math.max(0, wLen - total);
   const out = [];
-  for (let i = 0; i < count; i++) {
-    const gap = Math.floor(((i + 1) * slack) / (count + 1));
-    const prevEnd = i === 0 ? 0 : out[i - 1] + dLen;
-    out.push(Math.max(prevEnd, i * dLen + gap));
+  let cursor = 0;
+  for (let i = 0; i < lengths.length; i++) {
+    const gap = Math.floor(((i + 1) * slack) / (lengths.length + 1)) - Math.floor((i * slack) / (lengths.length + 1));
+    cursor += Math.max(0, gap);
+    out.push(Math.min(cursor, Math.max(0, wLen - lengths[i])));
+    cursor = out[i] + lengths[i];
   }
   return out;
 }
 
-// Normalize a room's doors array so every door fits its wall and no two doors on the same wall overlap.
+// Normalize a room's doors array so every door fits its wall (honoring optional custom width) and none overlap.
 export function fixDoor(e) {
   const rawList =
     Array.isArray(e.doors) && e.doors.length
@@ -106,6 +184,7 @@ export function fixDoor(e) {
   const cleaned = rawList.map((d) => ({
     side: SIDES.some((s) => s.key === d?.side) ? d.side : "S",
     offset: Number.isInteger(d?.offset) ? d.offset : null,
+    width: Number.isInteger(d?.width) && d.width >= 1 ? clamp(d.width, 1, 8) : null,
   }));
 
   const placedBySide = { N: [], E: [], S: [], W: [] };
@@ -114,38 +193,43 @@ export function fixDoor(e) {
 
   for (const d of cleaned) {
     const wLen = wallLength(e, d.side);
-    const dLen = doorWidthForWall(wLen);
+    const dLen = doorSpanFor(d, wLen);
     const max = Math.max(0, wLen - dLen);
     const wanted = d.offset !== null ? clamp(d.offset, 0, max) : Math.floor(max / 2);
     const valid = validOffsetsOnWall(wLen, dLen, placedBySide[d.side]);
+    const outDoor = (side, offset, len) =>
+      d.width !== null ? { side, offset, width: len } : { side, offset };
+
     if (valid.length) {
       const chosen = valid.reduce((best, cur) => (Math.abs(cur - wanted) < Math.abs(best - wanted) ? cur : best), valid[0]);
-      placedBySide[d.side].push(chosen);
-      result.push({ side: d.side, offset: chosen });
-    } else if ((placedBySide[d.side].length + 1) * dLen <= wLen) {
-      const count = placedBySide[d.side].length + 1;
-      const repacked = evenOffsets(wLen, dLen, count);
-      placedBySide[d.side] = [...repacked];
-      let idx = 0;
-      for (const item of result) {
-        if (item.side === d.side) item.offset = repacked[idx++];
-      }
-      result.push({ side: d.side, offset: repacked[idx] });
+      placedBySide[d.side].push({ offset: chosen, len: dLen });
+      result.push(outDoor(d.side, chosen, dLen));
     } else {
-      overflow.push(d);
+      const lengthsHere = [...placedBySide[d.side].map((sp) => sp.len), dLen];
+      if (lengthsHere.reduce((s, n) => s + n, 0) <= wLen) {
+        const repacked = evenSpanOffsets(wLen, lengthsHere);
+        placedBySide[d.side] = lengthsHere.map((len, idx) => ({ offset: repacked[idx], len }));
+        let idx = 0;
+        for (const item of result) {
+          if (item.side === d.side) item.offset = repacked[idx++];
+        }
+        result.push(outDoor(d.side, repacked[idx], dLen));
+      } else {
+        overflow.push(d);
+      }
     }
   }
 
   for (const extra of overflow) {
     for (const candidate of ["S", "E", "N", "W"]) {
       const wLen = wallLength(e, candidate);
-      const dLen = doorWidthForWall(wLen);
+      const dLen = doorSpanFor(extra, wLen);
       const valid = validOffsetsOnWall(wLen, dLen, placedBySide[candidate]);
       if (valid.length) {
         const mid = Math.floor((wLen - dLen) / 2);
         const chosen = valid.reduce((best, cur) => (Math.abs(cur - mid) < Math.abs(best - mid) ? cur : best), valid[0]);
-        placedBySide[candidate].push(chosen);
-        result.push({ side: candidate, offset: chosen });
+        placedBySide[candidate].push({ offset: chosen, len: dLen });
+        result.push(extra.width !== null ? { side: candidate, offset: chosen, width: dLen } : { side: candidate, offset: chosen });
         break;
       }
     }
@@ -167,7 +251,7 @@ export function fixDoor(e) {
 
 export function doorCenterFor(e, door) {
   const side = door?.side || "S";
-  const dLen = doorWidthForWall(wallLength(e, side));
+  const dLen = doorSpanFor(door, wallLength(e, side));
   const offset = door?.offset ?? 0;
   const half = dLen / 2;
   if (side === "N") return { x: e.x + offset + half, y: e.y, len: dLen };
@@ -181,7 +265,6 @@ export function doorCenter(e) {
   return doorCenterFor(e, first);
 }
 
-// Add one more door to a room on the best open wall (or another free spot if all 4 walls already have one).
 export function addDoorToRoom(e) {
   const cur = fixDoor(e);
   if (cur.doors.length >= 16) return null;
@@ -191,8 +274,9 @@ export function addDoorToRoom(e) {
 
   for (const side of orderedSides) {
     const wLen = wallLength(cur, side);
+    const usedLen = cur.doors.filter((d) => d.side === side).reduce((s, d) => s + doorSpanFor(d, wLen), 0);
     const dLen = doorWidthForWall(wLen);
-    if ((counts[side] + 1) * dLen <= wLen) {
+    if (usedLen + dLen <= wLen) {
       const next = fixDoor({ ...cur, doors: [...cur.doors, { side, offset: null }] });
       if (next.doors.length > cur.doors.length) return next;
     }
@@ -200,46 +284,72 @@ export function addDoorToRoom(e) {
   return null;
 }
 
-// Move door `doorIdx` onto `side` (returns null if `side` is already full of other doors).
 export function setDoorWall(e, doorIdx, side) {
   const cur = fixDoor(e);
   if (doorIdx < 0 || doorIdx >= cur.doors.length) return null;
+  const target = cur.doors[doorIdx];
   const wLen = wallLength(cur, side);
-  const dLen = doorWidthForWall(wLen);
-  const othersOnSide = cur.doors.filter((d, i) => i !== doorIdx && d.side === side);
-  if ((othersOnSide.length + 1) * dLen > wLen) return null;
+  const dLen = doorSpanFor(target, wLen);
+  const othersOnSide = cur.doors
+    .filter((d, i) => i !== doorIdx && d.side === side)
+    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
+  const totalNeeded = othersOnSide.reduce((s, sp) => s + sp.len, 0) + dLen;
+  if (totalNeeded > wLen) return null;
 
-  const existingOffsets = othersOnSide.map((d) => d.offset);
-  const valid = validOffsetsOnWall(wLen, dLen, existingOffsets);
+  const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
   const nextDoors = cur.doors.map((d) => ({ ...d }));
+  const makeDoor = (offset) => (target.width !== undefined ? { side, offset, width: dLen } : { side, offset });
   if (valid.length) {
     const mid = Math.floor((wLen - dLen) / 2);
     const chosen = valid.reduce((best, c) => (Math.abs(c - mid) < Math.abs(best - mid) ? c : best), valid[0]);
-    nextDoors[doorIdx] = { side, offset: chosen };
+    nextDoors[doorIdx] = makeDoor(chosen);
   } else {
-    const repacked = evenOffsets(wLen, dLen, othersOnSide.length + 1);
-    let k = 0;
-    for (let i = 0; i < nextDoors.length; i++) {
-      if (i === doorIdx || nextDoors[i].side === side) {
-        nextDoors[i] = { side, offset: repacked[k++] };
-      }
-    }
+    const groupIdxs = nextDoors.map((d, i) => (i === doorIdx || d.side === side ? i : -1)).filter((i) => i >= 0);
+    const lengths = groupIdxs.map((i) => doorSpanFor(i === doorIdx ? target : nextDoors[i], wLen));
+    const repacked = evenSpanOffsets(wLen, lengths);
+    groupIdxs.forEach((gi, k) => {
+      const orig = gi === doorIdx ? target : nextDoors[gi];
+      nextDoors[gi] = orig.width !== undefined ? { side, offset: repacked[k], width: lengths[k] } : { side, offset: repacked[k] };
+    });
   }
   return fixDoor({ ...cur, doors: nextDoors });
 }
 
-// Drag door `doorIdx` toward `(side, rawOffset)` without overlapping sibling doors on that wall.
+export function setDoorWidth(e, doorIdx, wantedWidth) {
+  const cur = fixDoor(e);
+  const door = cur.doors[doorIdx];
+  if (!door) return null;
+  const wLen = wallLength(cur, door.side);
+  const dLen = clamp(Math.round(Number(wantedWidth) || DOOR), 1, Math.max(1, wLen));
+  const othersOnSide = cur.doors
+    .filter((d, i) => i !== doorIdx && d.side === door.side)
+    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
+  if (othersOnSide.reduce((s, sp) => s + sp.len, 0) + dLen > wLen) return null;
+  const nextDoors = cur.doors.map((d, i) =>
+    i === doorIdx
+      ? dLen === doorWidthForWall(wLen)
+        ? { side: d.side, offset: d.offset }
+        : { side: d.side, offset: d.offset, width: dLen }
+      : { ...d },
+  );
+  return fixDoor({ ...cur, doors: nextDoors });
+}
+
 export function dragDoorTo(e, doorIdx, side, rawOffset) {
   const cur = fixDoor(e);
   if (doorIdx < 0 || doorIdx >= cur.doors.length) return cur;
+  const target = cur.doors[doorIdx];
   const wLen = wallLength(cur, side);
-  const dLen = doorWidthForWall(wLen);
-  const othersOnSide = cur.doors.filter((d, i) => i !== doorIdx && d.side === side).map((d) => d.offset);
+  const dLen = doorSpanFor(target, wLen);
+  const othersOnSide = cur.doors
+    .filter((d, i) => i !== doorIdx && d.side === side)
+    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
   const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
   if (!valid.length) return cur;
   const wanted = clamp(rawOffset, 0, Math.max(0, wLen - dLen));
   const chosen = valid.reduce((best, c) => (Math.abs(c - wanted) < Math.abs(best - wanted) ? c : best), valid[0]);
-  const nextDoors = cur.doors.map((d, i) => (i === doorIdx ? { side, offset: chosen } : { ...d }));
+  const updated = target.width !== undefined ? { side, offset: chosen, width: dLen } : { side, offset: chosen };
+  const nextDoors = cur.doors.map((d, i) => (i === doorIdx ? updated : { ...d }));
   return {
     ...cur,
     doors: nextDoors,
@@ -248,14 +358,15 @@ export function dragDoorTo(e, doorIdx, side, rawOffset) {
   };
 }
 
-// Button/keyboard twin for sliding door `doorIdx` along its current wall by `delta` (-1 or +1).
 export function slideDoorAlongWall(e, doorIdx, delta) {
   const cur = fixDoor(e);
   const door = cur.doors[doorIdx];
   if (!door) return cur;
   const wLen = wallLength(cur, door.side);
-  const dLen = doorWidthForWall(wLen);
-  const othersOnSide = cur.doors.filter((d, i) => i !== doorIdx && d.side === door.side).map((d) => d.offset);
+  const dLen = doorSpanFor(door, wLen);
+  const othersOnSide = cur.doors
+    .filter((d, i) => i !== doorIdx && d.side === door.side)
+    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
   const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
   const step = delta < 0 ? -1 : 1;
   const candidates = step < 0 ? valid.filter((v) => v < door.offset).reverse() : valid.filter((v) => v > door.offset);
@@ -269,14 +380,167 @@ export function slideDoorAlongWall(e, doorIdx, delta) {
   };
 }
 
+export const stairDims = (rot = 0) =>
+  rot === 90 || rot === 270 ? { w: STAIRS_H, h: STAIRS_W } : { w: STAIRS_W, h: STAIRS_H };
+
+export const stairRect = (st) => {
+  const { w, h } = stairDims(st?.rot || 0);
+  return { x: st.x, y: st.y, w, h };
+};
+
+// For an upward ("up") staircase, the raised upper half has ~1.0..1.98 units of open headroom underneath!
+// rot=0 climbs North (high end at N), rot=90 climbs East (high end at E), rot=180 climbs South (high end at S), rot=270 climbs West (high end at W).
+export function underStairsFreeRect(st) {
+  if (!st || st.direction === "down") return null;
+  const rot = st.rot || 0;
+  if (rot === 0) return { x: st.x, y: st.y, w: STAIRS_W, h: 2 };
+  if (rot === 180) return { x: st.x, y: st.y + 2, w: STAIRS_W, h: 2 };
+  if (rot === 90) return { x: st.x + 2, y: st.y, w: 2, h: STAIRS_W };
+  return { x: st.x, y: st.y, w: 2, h: STAIRS_W };
+}
+
+// Low entry half of an "up" staircase (or full footprint of a "down" sunken stairwell) where floor furniture cannot stand.
+export function stairEntryKeepoutRect(st) {
+  if (!st) return null;
+  if (st.direction === "down") return stairRect(st);
+  const rot = st.rot || 0;
+  if (rot === 0) return { x: st.x, y: st.y + 2, w: STAIRS_W, h: 2 };
+  if (rot === 180) return { x: st.x, y: st.y, w: STAIRS_W, h: 2 };
+  if (rot === 90) return { x: st.x, y: st.y, w: 2, h: STAIRS_W };
+  return { x: st.x + 2, y: st.y, w: 2, h: STAIRS_W };
+}
+export function defaultItemSize(loc, roomW = 8, roomH = 6) {
+  const t = (loc?.type || "").toLowerCase();
+  let w = 2;
+  let h = 1;
+  if (t === "sofa") {
+    w = 3;
+    h = 2;
+  } else if (t === "bed") {
+    w = 3;
+    h = 3;
+  } else if (t === "table" || t === "desk") {
+    w = 2;
+    h = 2;
+  } else if (t === "box") {
+    w = 1;
+    h = 1;
+  }
+  return {
+    w: clamp(w, 1, Math.max(1, roomW)),
+    h: clamp(h, 1, Math.max(1, roomH)),
+  };
+}
+
+// Compute room-relative slots { x, y, w, h, rot, auto } for direct children of one room.
+export function computeRoomInteriorLayout(roomEntry, children, stairsOnFloor = [], { ignoreUnplaced = false } = {}) {
+  const out = new Map();
+  if (!roomEntry || !children?.length) return out;
+  const rw = roomEntry.w;
+  const rh = roomEntry.h;
+
+  // Mark cells near doorways or staircases so auto-placed furniture avoids blocking doors/stairs
+  const doorKeepout = [];
+  const doors = roomEntry.doors?.length ? roomEntry.doors : [{ side: roomEntry.door_side || "S", offset: roomEntry.door_offset || 0 }];
+  for (const d of doors) {
+    const dLen = doorSpanFor(d, wallLength(roomEntry, d.side));
+    if (d.side === "N") doorKeepout.push({ x: d.offset, y: 0, w: dLen, h: 1 });
+    else if (d.side === "S") doorKeepout.push({ x: d.offset, y: Math.max(0, rh - 1), w: dLen, h: 1 });
+    else if (d.side === "W") doorKeepout.push({ x: 0, y: d.offset, w: 1, h: dLen });
+    else doorKeepout.push({ x: Math.max(0, rw - 1), y: d.offset, w: 1, h: dLen });
+  }
+  const stairKeepout = stairsOnFloor
+    .map((st) => stairEntryKeepoutRect(st))
+    .filter((kr) => kr && overlaps({ x: roomEntry.x, y: roomEntry.y, w: rw, h: rh }, kr))
+    .map((kr) => ({
+      x: Math.max(0, kr.x - roomEntry.x),
+      y: Math.max(0, kr.y - roomEntry.y),
+      w: Math.min(rw, kr.x + kr.w - roomEntry.x) - Math.max(0, kr.x - roomEntry.x),
+      h: Math.min(rh, kr.y + kr.h - roomEntry.y) - Math.max(0, kr.y - roomEntry.y),
+    }));
+
+  const takenByTier = { Floor: [], Wall: [], Loft: [] };
+  const loose = [];
+
+  for (const c of [...children].sort((a, b) => a.id - b.id)) {
+    if (!ignoreUnplaced && c.plan_unplaced) continue;
+    const tier = c.position === "Loft" ? "Loft" : c.position === "Wall" ? "Wall" : "Floor";
+    const rot = [0, 90, 180, 270].includes(c.plan_rot) ? c.plan_rot : 0;
+    const hasSaved =
+      [c.plan_x, c.plan_y, c.plan_w, c.plan_h].every(Number.isInteger) &&
+      c.plan_w >= 1 &&
+      c.plan_h >= 1 &&
+      c.plan_x >= 0 &&
+      c.plan_y >= 0 &&
+      c.plan_x + c.plan_w <= rw &&
+      c.plan_y + c.plan_h <= rh;
+
+    if (hasSaved && !takenByTier[tier].some((t) => overlaps(t, { x: c.plan_x, y: c.plan_y, w: c.plan_w, h: c.plan_h }))) {
+      const slot = { x: c.plan_x, y: c.plan_y, w: c.plan_w, h: c.plan_h, rot, auto: false };
+      takenByTier[tier].push(slot);
+      out.set(c.id, slot);
+    } else {
+      loose.push({ c, tier, rot });
+    }
+  }
+
+  for (const { c, tier, rot } of loose) {
+    const def = defaultItemSize(c, rw, rh);
+    const candidates = [
+      [def.w, def.h],
+      [def.h, def.w],
+      [Math.min(2, rw), 1],
+      [1, Math.min(2, rh)],
+      [1, 1],
+    ];
+    let chosen = null;
+    // Prefer wall-adjacent spots for Loft/Wall/Wardrobe/Shelf, or neat interior spots for Table/Sofa/Bed
+    for (const avoidDoors of [true, false]) {
+      for (const [cw, ch] of candidates) {
+        if (cw < 1 || ch < 1 || cw > rw || ch > rh) continue;
+        for (let y = 0; y + ch <= rh; y++) {
+          for (let x = 0; x + cw <= rw; x++) {
+            if (tier === "Loft" && y !== 0 && x !== 0) continue;
+            if (tier === "Wall" && x !== 0 && y !== 0 && x + cw !== rw && y + ch !== rh) continue;
+            const rect = { x, y, w: cw, h: ch };
+            if (takenByTier[tier].some((t) => overlaps(t, rect))) continue;
+            if (stairKeepout.some((st) => overlaps(st, rect))) continue;
+            if (avoidDoors && tier !== "Loft" && doorKeepout.some((dk) => overlaps(dk, rect))) continue;
+            chosen = {
+              ...rect,
+              rot: tier === "Wall" && x === 0 && cw < ch ? 270 : rot,
+              auto: true,
+            };
+            break;
+          }
+          if (chosen) break;
+        }
+        if (chosen) break;
+      }
+      if (chosen) break;
+    }
+    if (chosen) {
+      takenByTier[tier].push(chosen);
+      out.set(c.id, chosen);
+    }
+  }
+
+  return out;
+}
+
 export function normalizeFloorStairs(floor) {
   if (!floor) return [];
   if (Array.isArray(floor.stairs) && floor.stairs.length) {
-    return floor.stairs.map((s) => ({
-      x: clamp(Math.round(Number(s.x) || 0), 0, GRID_W - STAIRS_W),
-      y: clamp(Math.round(Number(s.y) || 0), 0, GRID_H - STAIRS_H),
-      direction: s.direction === "down" ? "down" : "up",
-    }));
+    return floor.stairs.map((s) => {
+      const rot = [0, 90, 180, 270].includes(s.rot) ? s.rot : 0;
+      const { w, h } = stairDims(rot);
+      return {
+        x: clamp(Math.round(Number(s.x) || 0), 0, GRID_W - w),
+        y: clamp(Math.round(Number(s.y) || 0), 0, GRID_H - h),
+        direction: s.direction === "down" ? "down" : "up",
+        rot,
+      };
+    });
   }
   if (Number.isInteger(floor.stairs_x) && Number.isInteger(floor.stairs_y)) {
     return [
@@ -284,6 +548,7 @@ export function normalizeFloorStairs(floor) {
         x: clamp(floor.stairs_x, 0, GRID_W - STAIRS_W),
         y: clamp(floor.stairs_y, 0, GRID_H - STAIRS_H),
         direction: "up",
+        rot: 0,
       },
     ];
   }
@@ -298,7 +563,7 @@ export function targetFloorForStair(floors, currentFloorId, direction) {
     : (idx + 1 < floors.length ? floors[idx + 1] : null);
 }
 
-// Compute wall units where stairs cross or connect through walls so walls never slice through stairs.
+// Compute wall units where stairs cross or connect through walls (honoring 0°/90°/180°/270° stair rotation).
 export function computeStairWallGaps(here, plan, stairsList) {
   const grid = Array.from({ length: GRID_W }, () => Array(GRID_H).fill(null));
   for (const room of here) {
@@ -315,44 +580,63 @@ export function computeStairWallGaps(here, plan, stairsList) {
   const stairGapV = new Set();
 
   for (const st of stairsList) {
+    const { w: sw, h: sh } = stairDims(st.rot || 0);
+    const climbsEW = st.rot === 90 || st.rot === 270;
     let insideSomeRoom = false;
-    for (let gx = st.x; gx < st.x + STAIRS_W; gx++) {
-      for (let gy = st.y; gy < st.y + STAIRS_H; gy++) {
+    for (let gx = st.x; gx < st.x + sw; gx++) {
+      for (let gy = st.y; gy < st.y + sh; gy++) {
         if (cellAt(gx, gy)) insideSomeRoom = true;
       }
     }
 
-    // 1. Any wall strictly crossed by the stair body must open completely.
-    for (let gy = st.y + 1; gy < st.y + STAIRS_H; gy++) {
-      for (let gx = st.x; gx < st.x + STAIRS_W; gx++) {
+    for (let gy = st.y + 1; gy < st.y + sh; gy++) {
+      for (let gx = st.x; gx < st.x + sw; gx++) {
         if (cellAt(gx, gy - 1) !== cellAt(gx, gy)) stairGapH.add(`${gx},${gy}`);
       }
     }
-    for (let gx = st.x + 1; gx < st.x + STAIRS_W; gx++) {
-      for (let gy = st.y; gy < st.y + STAIRS_H; gy++) {
+    for (let gx = st.x + 1; gx < st.x + sw; gx++) {
+      for (let gy = st.y; gy < st.y + sh; gy++) {
         if (cellAt(gx - 1, gy) !== cellAt(gx, gy)) stairGapV.add(`${gx},${gy}`);
       }
     }
 
-    // 2. Top & bottom landings open when connecting two rooms or when exterior stairs touch a room wall.
     let openedLanding = false;
-    for (const gy of [st.y, st.y + STAIRS_H]) {
-      for (let gx = st.x; gx < st.x + STAIRS_W; gx++) {
-        const nRoom = cellAt(gx, gy - 1);
-        const sRoom = cellAt(gx, gy);
-        if (nRoom === sRoom) continue;
-        if ((nRoom && sRoom) || !insideSomeRoom) {
-          stairGapH.add(`${gx},${gy}`);
-          openedLanding = true;
+    if (!climbsEW) {
+      for (const gy of [st.y, st.y + sh]) {
+        for (let gx = st.x; gx < st.x + sw; gx++) {
+          const nRoom = cellAt(gx, gy - 1);
+          const sRoom = cellAt(gx, gy);
+          if (nRoom === sRoom) continue;
+          if ((nRoom && sRoom) || !insideSomeRoom) {
+            stairGapH.add(`${gx},${gy}`);
+            openedLanding = true;
+          }
         }
       }
-    }
-
-    // 3. Exterior stairs placed flush alongside a room's East/West wall get a doorway opening into that room.
-    if (!insideSomeRoom && !openedLanding) {
-      for (const gx of [st.x, st.x + STAIRS_W]) {
-        for (let gy = st.y; gy < st.y + STAIRS_H; gy++) {
-          if (cellAt(gx - 1, gy) !== cellAt(gx, gy)) stairGapV.add(`${gx},${gy}`);
+      if (!insideSomeRoom && !openedLanding) {
+        for (const gx of [st.x, st.x + sw]) {
+          for (let gy = st.y; gy < st.y + sh; gy++) {
+            if (cellAt(gx - 1, gy) !== cellAt(gx, gy)) stairGapV.add(`${gx},${gy}`);
+          }
+        }
+      }
+    } else {
+      for (const gx of [st.x, st.x + sw]) {
+        for (let gy = st.y; gy < st.y + sh; gy++) {
+          const wRoom = cellAt(gx - 1, gy);
+          const eRoom = cellAt(gx, gy);
+          if (wRoom === eRoom) continue;
+          if ((wRoom && eRoom) || !insideSomeRoom) {
+            stairGapV.add(`${gx},${gy}`);
+            openedLanding = true;
+          }
+        }
+      }
+      if (!insideSomeRoom && !openedLanding) {
+        for (const gy of [st.y, st.y + sh]) {
+          for (let gx = st.x; gx < st.x + sw; gx++) {
+            if (cellAt(gx, gy - 1) !== cellAt(gx, gy)) stairGapH.add(`${gx},${gy}`);
+          }
         }
       }
     }
@@ -361,8 +645,6 @@ export function computeStairWallGaps(here, plan, stairsList) {
   return { grid, cellAt, stairGapH, stairGapV };
 }
 
-// Where every placed room sits. Rooms marked plan_unplaced stay off the map.
-// Saved rectangles are kept; rooms with none (and not unplaced) get the first free spot.
 export function computeLayout(rooms, defaultFloorId, { ignoreUnplaced = false } = {}) {
   const plan = new Map();
   const perFloor = new Map();
@@ -402,11 +684,34 @@ export function computeLayout(rooms, defaultFloorId, { ignoreUnplaced = false } 
   return plan;
 }
 
-// ---------- isometric 3D projection helpers ----------
-const iso = (gx, gy, gz = 0) => [
-  Number(((gx - gy) * ISO_X).toFixed(2)),
-  Number(((gx + gy) * ISO_Y - gz * ISO_Z).toFixed(2)),
-];
+// ---------- rotatable 3D isometric camera ----------
+function createCamera(cx, cy, yawDeg = DEFAULT_YAW_DEG) {
+  const rad = (normalizeYaw(yawDeg) * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  return {
+    cx,
+    cy,
+    yawDeg: normalizeYaw(yawDeg),
+    cosA,
+    sinA,
+    visS: cosA > 1e-5,
+    visN: cosA < -1e-5,
+    visE: sinA > 1e-5,
+    visW: sinA < -1e-5,
+    iso(gx, gy, gz = 0) {
+      const dx = gx - cx;
+      const dy = gy - cy;
+      const rx = dx * cosA - dy * sinA;
+      const ry = dx * sinA + dy * cosA;
+      return [Number((rx * S_X).toFixed(2)), Number((ry * S_Y - gz * ISO_Z).toFixed(2))];
+    },
+    depth(gx, gy, gz = 0) {
+      return (gx - cx) * sinA + (gy - cy) * cosA + gz * 0.28;
+    },
+  };
+}
+
 const pts = (coords) => coords.map(([x, y]) => `${x},${y}`).join(" ");
 const poly = (coords, fillCol, extra = {}) =>
   svgEl("polygon", {
@@ -418,24 +723,31 @@ const poly = (coords, fillCol, extra = {}) =>
     ...extra,
   });
 
-// Axis-aligned 3D rectangular prism [x0..x1, y0..y1, z0..z1] viewed from South-East-Above (+x, +y, +z).
-function isoBox(x0, y0, z0, x1, y1, z1, { top, south, east, cls = null, rimStroke = false }) {
-  const p000 = iso(x0, y0, z0), p100 = iso(x1, y0, z0), p110 = iso(x1, y1, z0), p010 = iso(x0, y1, z0);
-  const p001 = iso(x0, y0, z1), p101 = iso(x1, y0, z1), p111 = iso(x1, y1, z1), p011 = iso(x0, y1, z1);
-  return svgEl(
-    "g",
-    { class: cls },
-    poly([p010, p110, p111, p011], south),
-    poly([p100, p110, p111, p101], east),
+// Camera-aware 3D rectangular prism [x0..x1, y0..y1, z0..z1] that draws whichever vertical faces face the viewer.
+function isoBox(cam, x0, y0, z0, x1, y1, z1, { top, south, north, east, west, cls = null, rimStroke = false }) {
+  const p000 = cam.iso(x0, y0, z0), p100 = cam.iso(x1, y0, z0), p110 = cam.iso(x1, y1, z0), p010 = cam.iso(x0, y1, z0);
+  const p001 = cam.iso(x0, y0, z1), p101 = cam.iso(x1, y0, z1), p111 = cam.iso(x1, y1, z1), p011 = cam.iso(x0, y1, z1);
+  const faces = [];
+  if (cam.visS) faces.push(poly([p010, p110, p111, p011], south));
+  else if (cam.visN) faces.push(poly([p000, p100, p101, p001], north ?? south));
+  if (cam.visE) faces.push(poly([p100, p110, p111, p101], east));
+  else if (cam.visW) faces.push(poly([p000, p010, p011, p001], west ?? east));
+  faces.push(
     poly(
       [p001, p101, p111, p011],
       top,
       rimStroke ? { stroke: "var(--iso-rim-line)", "stroke-width": "0.55" } : {},
     ),
   );
+  return svgEl("g", { class: cls }, faces);
 }
 
-// Find the top-level room and the cabinet directly inside it for any location id.
+// Render multiple 3D sub-boxes inside one group, depth-sorted for the current camera angle.
+function sortedSubGroup(cam, parts, attrs = {}) {
+  const ordered = [...parts].sort((a, b) => a.depth - b.depth);
+  return svgEl("g", attrs, ordered.map((p) => p.node));
+}
+
 function resolveFocus(byId, targetId) {
   if (!targetId || !byId.has(targetId)) return { roomId: null, cabinetId: null, targetLoc: null };
   const chain = [];
@@ -453,9 +765,8 @@ function resolveFocus(byId, targetId) {
   };
 }
 
-// Larger, full-cutout 3D open doorway with jamb posts, threshold, floor swing arc, panelled leaf & brass knob.
-// Hinges are chosen per wall so every door swings into its room AND faces the isometric camera wide-on.
-function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
+// 3D open doorway (supports custom door width, jamb posts, threshold, floor swing arc, panelled leaf & knob).
+function buildIsoDoor(cam, orient, x0, y0, x1, y1, side, isExterior) {
   const frameCol = "var(--iso-door-frame)";
   const frameTop = "var(--iso-cab-floor-top)";
   const leafCol = orient === "H" ? "var(--iso-door)" : "var(--iso-door-shade)";
@@ -469,7 +780,7 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
     const span = x1 - x0;
     const ym = (y0 + y1) / 2;
     const sill = poly(
-      [iso(x0, y0 - 0.08, 0.02), iso(x1, y0 - 0.08, 0.02), iso(x1, y1 + 0.08, 0.02), iso(x0, y1 + 0.08, 0.02)],
+      [cam.iso(x0, y0 - 0.08, 0.02), cam.iso(x1, y0 - 0.08, 0.02), cam.iso(x1, y1 + 0.08, 0.02), cam.iso(x0, y1 + 0.08, 0.02)],
       "var(--iso-cab-floor-top)",
       { stroke: frameCol, "stroke-width": "0.5" },
     );
@@ -477,33 +788,26 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
     const matY1 = side === "N" ? y0 - 0.06 : y1 + 0.72;
     const mat = isExterior
       ? poly(
-          [iso(x0 + 0.16, matY0, 0.01), iso(x1 - 0.16, matY0, 0.01), iso(x1 - 0.16, matY1, 0.01), iso(x0 + 0.16, matY1, 0.01)],
+          [cam.iso(x0 + 0.16, matY0, 0.01), cam.iso(x1 - 0.16, matY0, 0.01), cam.iso(x1 - 0.16, matY1, 0.01), cam.iso(x0 + 0.16, matY1, 0.01)],
           "var(--iso-mat)",
         )
       : null;
 
-    const postL = isoBox(x0, y0 - 0.03, 0, x0 + postW, y1 + 0.03, zTop + 0.08, {
-      top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
-    });
-    const postR = isoBox(x1 - postW, y0 - 0.03, 0, x1, y1 + 0.03, zTop + 0.08, {
-      top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
-    });
-
-    const leafLen = Math.max(1.35, (span - postW * 2) * 0.86);
+    const leafLen = Math.min(2.6, Math.max(1.15, (span - postW * 2) * 0.84));
     const hx = side === "N" ? x1 - postW : x0 + postW;
     const hy = ym;
     const tx = side === "N" ? hx - leafLen * 0.78 : hx + leafLen * 0.78;
     const ty = side === "N" ? hy + leafLen * 0.44 : hy - leafLen * 0.44;
     const closedX = side === "N" ? x0 + postW : x1 - postW;
 
-    const arcPts = [iso(hx, hy, 0.03)];
+    const arcPts = [cam.iso(hx, hy, 0.03)];
     const steps = 8;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const ang = t * 0.54;
       const dirX = side === "N" ? -1 : 1;
       const dirY = side === "N" ? 1 : -1;
-      arcPts.push(iso(hx + dirX * leafLen * Math.cos(ang), hy + dirY * leafLen * Math.sin(ang), 0.03));
+      arcPts.push(cam.iso(hx + dirX * leafLen * Math.cos(ang), hy + dirY * leafLen * Math.sin(ang), 0.03));
     }
     const swing = poly(arcPts, "var(--iso-ao)", {
       stroke: frameCol,
@@ -511,24 +815,29 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
       "stroke-dasharray": "2.2 1.8",
     });
     const closedLine = svgEl("line", {
-      x1: iso(hx, hy, 0.03)[0], y1: iso(hx, hy, 0.03)[1],
-      x2: iso(closedX, hy, 0.03)[0], y2: iso(closedX, hy, 0.03)[1],
+      x1: cam.iso(hx, hy, 0.03)[0], y1: cam.iso(hx, hy, 0.03)[1],
+      x2: cam.iso(closedX, hy, 0.03)[0], y2: cam.iso(closedX, hy, 0.03)[1],
       stroke: frameCol, "stroke-width": "0.65", "stroke-dasharray": "2 2",
     });
 
     const thick = 0.09;
     const nx = thick * 0.45;
     const ny = thick * 0.85;
-    const f0 = iso(hx, hy + ny, 0.04), f1 = iso(tx, ty + ny, 0.04);
-    const f2 = iso(tx, ty + ny, zTop), f3 = iso(hx, hy + ny, zTop);
-    const b0 = iso(hx - nx, hy, 0.04), b1 = iso(tx - nx, ty, 0.04);
-    const b2 = iso(tx - nx, ty, zTop), b3 = iso(hx - nx, hy, zTop);
+    const f0 = cam.iso(hx, hy + ny, 0.04), f1 = cam.iso(tx, ty + ny, 0.04);
+    const f2 = cam.iso(tx, ty + ny, zTop), f3 = cam.iso(hx, hy + ny, zTop);
+    const b0 = cam.iso(hx - nx, hy, 0.04), b1 = cam.iso(tx - nx, ty, 0.04);
+    const b2 = cam.iso(tx - nx, ty, zTop), b3 = cam.iso(hx - nx, hy, zTop);
 
-    const leafFace = poly([f0, f1, f2, f3], leafCol, { stroke: frameCol, "stroke-width": "0.8" });
+    const leafFront = cam.depth((hx + tx) / 2, (hy + ty) / 2 + ny) >= cam.depth((hx + tx) / 2 - nx, (hy + ty) / 2);
+    const mainFaceCoords = leafFront ? [f0, f1, f2, f3] : [b0, b1, b2, b3];
+    const leafFace = poly(mainFaceCoords, leafCol, { stroke: frameCol, "stroke-width": "0.8" });
     const leafEdge = poly([b1, f1, f2, b2], panelCol);
     const leafTop = poly([b3, b2, f2, f3], leafTopCol, { stroke: frameCol, "stroke-width": "0.55" });
 
-    const lerp2 = (u, z) => iso(hx + (tx - hx) * u, hy + ny + (ty - hy) * u, z);
+    const lerp2 = (u, z) =>
+      leafFront
+        ? cam.iso(hx + (tx - hx) * u, hy + ny + (ty - hy) * u, z)
+        : cam.iso(hx - nx + (tx - hx) * u, hy + (ty - hy) * u, z);
     const pTop = poly([lerp2(0.14, 1.12), lerp2(0.84, 1.12), lerp2(0.84, zTop - 0.2), lerp2(0.14, zTop - 0.2)], "none", {
       stroke: panelCol, "stroke-width": "0.95",
     });
@@ -538,14 +847,33 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
     const [kx, ky] = lerp2(0.82, 1.02);
     const knob = svgEl("circle", { cx: kx, cy: ky, r: "1.95", fill: knobCol, stroke: frameCol, "stroke-width": "0.55" });
 
-    return svgEl("g", { class: "plan-door" }, mat, sill, swing, closedLine, postL, leafEdge, leafFace, pTop, pBot, leafTop, knob, postR);
+    const parts = [
+      {
+        depth: cam.depth(x0 + postW / 2, ym),
+        node: isoBox(cam, x0, y0 - 0.03, 0, x0 + postW, y1 + 0.03, zTop + 0.08, {
+          top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
+        }),
+      },
+      {
+        depth: cam.depth(x1 - postW / 2, ym),
+        node: isoBox(cam, x1 - postW, y0 - 0.03, 0, x1, y1 + 0.03, zTop + 0.08, {
+          top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
+        }),
+      },
+      {
+        depth: cam.depth((hx + tx) / 2, (hy + ty) / 2),
+        node: svgEl("g", {}, leafEdge, leafFace, pTop, pBot, leafTop, knob),
+      },
+    ].sort((a, b) => a.depth - b.depth);
+
+    return svgEl("g", { class: "plan-door" }, mat, sill, swing, closedLine, ...parts.map((p) => p.node));
   }
 
   // Vertical wall ("W" or "E")
   const span = y1 - y0;
   const xm = (x0 + x1) / 2;
   const sill = poly(
-    [iso(x0 - 0.08, y0, 0.02), iso(x1 + 0.08, y0, 0.02), iso(x1 + 0.08, y1, 0.02), iso(x0 - 0.08, y1, 0.02)],
+    [cam.iso(x0 - 0.08, y0, 0.02), cam.iso(x1 + 0.08, y0, 0.02), cam.iso(x1 + 0.08, y1, 0.02), cam.iso(x0 - 0.08, y1, 0.02)],
     "var(--iso-cab-floor-top)",
     { stroke: frameCol, "stroke-width": "0.5" },
   );
@@ -553,33 +881,26 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
   const matX1 = side === "W" ? x0 - 0.06 : x1 + 0.72;
   const mat = isExterior
     ? poly(
-        [iso(matX0, y0 + 0.16, 0.01), iso(matX1, y0 + 0.16, 0.01), iso(matX1, y1 - 0.16, 0.01), iso(matX0, y1 - 0.16, 0.01)],
+        [cam.iso(matX0, y0 + 0.16, 0.01), cam.iso(matX1, y0 + 0.16, 0.01), cam.iso(matX1, y1 - 0.16, 0.01), cam.iso(matX0, y1 - 0.16, 0.01)],
         "var(--iso-mat)",
       )
     : null;
 
-  const postN = isoBox(x0 - 0.03, y0, 0, x1 + 0.03, y0 + postW, zTop + 0.08, {
-    top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
-  });
-  const postS = isoBox(x0 - 0.03, y1 - postW, 0, x1 + 0.03, y1, zTop + 0.08, {
-    top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
-  });
-
-  const leafLen = Math.max(1.35, (span - postW * 2) * 0.86);
+  const leafLen = Math.min(2.6, Math.max(1.15, (span - postW * 2) * 0.84));
   const hx = xm;
   const hy = side === "W" ? y1 - postW : y0 + postW;
   const tx = side === "W" ? hx + leafLen * 0.44 : hx - leafLen * 0.44;
   const ty = side === "W" ? hy - leafLen * 0.78 : hy + leafLen * 0.78;
   const closedY = side === "W" ? y0 + postW : y1 - postW;
 
-  const arcPts = [iso(hx, hy, 0.03)];
+  const arcPts = [cam.iso(hx, hy, 0.03)];
   const steps = 8;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const ang = t * 0.54;
     const dirX = side === "W" ? 1 : -1;
     const dirY = side === "W" ? -1 : 1;
-    arcPts.push(iso(hx + dirX * leafLen * Math.sin(ang), hy + dirY * leafLen * Math.cos(ang), 0.03));
+    arcPts.push(cam.iso(hx + dirX * leafLen * Math.sin(ang), hy + dirY * leafLen * Math.cos(ang), 0.03));
   }
   const swing = poly(arcPts, "var(--iso-ao)", {
     stroke: frameCol,
@@ -587,24 +908,29 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
     "stroke-dasharray": "2.2 1.8",
   });
   const closedLine = svgEl("line", {
-    x1: iso(hx, hy, 0.03)[0], y1: iso(hx, hy, 0.03)[1],
-    x2: iso(hx, closedY, 0.03)[0], y2: iso(hx, closedY, 0.03)[1],
+    x1: cam.iso(hx, hy, 0.03)[0], y1: cam.iso(hx, hy, 0.03)[1],
+    x2: cam.iso(hx, closedY, 0.03)[0], y2: cam.iso(hx, closedY, 0.03)[1],
     stroke: frameCol, "stroke-width": "0.65", "stroke-dasharray": "2 2",
   });
 
   const thick = 0.09;
   const nx = thick * 0.85;
   const ny = thick * 0.45;
-  const f0 = iso(hx + nx, hy, 0.04), f1 = iso(tx + nx, ty, 0.04);
-  const f2 = iso(tx + nx, ty, zTop), f3 = iso(hx + nx, hy, zTop);
-  const b0 = iso(hx, hy - ny, 0.04), b1 = iso(tx, ty - ny, 0.04);
-  const b2 = iso(tx, ty - ny, zTop), b3 = iso(hx, hy - ny, zTop);
+  const f0 = cam.iso(hx + nx, hy, 0.04), f1 = cam.iso(tx + nx, ty, 0.04);
+  const f2 = cam.iso(tx + nx, ty, zTop), f3 = cam.iso(hx + nx, hy, zTop);
+  const b0 = cam.iso(hx, hy - ny, 0.04), b1 = cam.iso(tx, ty - ny, 0.04);
+  const b2 = cam.iso(tx, ty - ny, zTop), b3 = cam.iso(hx, hy - ny, zTop);
 
-  const leafFace = poly([f0, f1, f2, f3], leafCol, { stroke: frameCol, "stroke-width": "0.8" });
+  const leafFront = cam.depth((hx + tx) / 2 + nx, (hy + ty) / 2) >= cam.depth((hx + tx) / 2, (hy + ty) / 2 - ny);
+  const mainFaceCoords = leafFront ? [f0, f1, f2, f3] : [b0, b1, b2, b3];
+  const leafFace = poly(mainFaceCoords, leafCol, { stroke: frameCol, "stroke-width": "0.8" });
   const leafEdge = poly([b1, f1, f2, b2], panelCol);
   const leafTop = poly([b3, b2, f2, f3], leafTopCol, { stroke: frameCol, "stroke-width": "0.55" });
 
-  const lerp2 = (u, z) => iso(hx + nx + (tx - hx) * u, hy + (ty - hy) * u, z);
+  const lerp2 = (u, z) =>
+    leafFront
+      ? cam.iso(hx + nx + (tx - hx) * u, hy + (ty - hy) * u, z)
+      : cam.iso(hx + (tx - hx) * u, hy - ny + (ty - hy) * u, z);
   const pTop = poly([lerp2(0.14, 1.12), lerp2(0.84, 1.12), lerp2(0.84, zTop - 0.2), lerp2(0.14, zTop - 0.2)], "none", {
     stroke: panelCol, "stroke-width": "0.95",
   });
@@ -614,45 +940,278 @@ function buildIsoDoor(orient, x0, y0, x1, y1, side, isExterior) {
   const [kx, ky] = lerp2(0.82, 1.02);
   const knob = svgEl("circle", { cx: kx, cy: ky, r: "1.95", fill: knobCol, stroke: frameCol, "stroke-width": "0.55" });
 
-  return svgEl("g", { class: "plan-door" }, mat, sill, swing, closedLine, postN, leafEdge, leafFace, pTop, pBot, leafTop, knob, postS);
+  const parts = [
+    {
+      depth: cam.depth(xm, y0 + postW / 2),
+      node: isoBox(cam, x0 - 0.03, y0, 0, x1 + 0.03, y0 + postW, zTop + 0.08, {
+        top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
+      }),
+    },
+    {
+      depth: cam.depth(xm, y1 - postW / 2),
+      node: isoBox(cam, x0 - 0.03, y1 - postW, 0, x1 + 0.03, y1, zTop + 0.08, {
+        top: frameTop, south: frameCol, east: panelCol, rimStroke: true,
+      }),
+    },
+    {
+      depth: cam.depth((hx + tx) / 2, (hy + ty) / 2),
+      node: svgEl("g", {}, leafEdge, leafFace, pTop, pBot, leafTop, knob),
+    },
+  ].sort((a, b) => a.depth - b.depth);
+
+  return svgEl("g", { class: "plan-door" }, mat, sill, swing, closedLine, ...parts.map((p) => p.node));
 }
 
-function buildIsoWindow(orient, x0, y0, x1, y1) {
+function buildIsoWindow(cam, orient, x0, y0, x1, y1, wallTopZ) {
+  if (wallTopZ < 1.8) return null; // skip windows on lowered front cutaway walls
   const z0 = 0.68, z1 = 1.72;
   const frameCol = "var(--iso-win-frame)";
   const glassCol = "var(--iso-glass)";
   const glintCol = "var(--iso-glass-glint)";
   if (orient === "H") {
-    const wy = y1 + 0.025;
+    const wy = y1;
     const mx = (x0 + x1) / 2;
     return svgEl(
       "g",
       { class: "iso-window" },
-      poly([iso(x0, wy, z0), iso(x1, wy, z0), iso(x1, wy, z1), iso(x0, wy, z1)], frameCol),
-      poly([iso(x0 + 0.14, wy, z0 + 0.11), iso(x1 - 0.14, wy, z0 + 0.11), iso(x1 - 0.14, wy, z1 - 0.11), iso(x0 + 0.14, wy, z1 - 0.11)], glassCol),
-      poly([iso(x0 + 0.24, wy, z0 + 0.2), iso(x0 + 0.52, wy, z0 + 0.2), iso(x0 + 0.78, wy, z1 - 0.2), iso(x0 + 0.5, wy, z1 - 0.2)], glintCol),
-      svgEl("line", { x1: iso(mx, wy, z0 + 0.08)[0], y1: iso(mx, wy, z0 + 0.08)[1], x2: iso(mx, wy, z1 - 0.08)[0], y2: iso(mx, wy, z1 - 0.08)[1], stroke: frameCol, "stroke-width": "1.2" }),
+      poly([cam.iso(x0, wy, z0), cam.iso(x1, wy, z0), cam.iso(x1, wy, z1), cam.iso(x0, wy, z1)], frameCol),
+      poly([cam.iso(x0 + 0.14, wy, z0 + 0.11), cam.iso(x1 - 0.14, wy, z0 + 0.11), cam.iso(x1 - 0.14, wy, z1 - 0.11), cam.iso(x0 + 0.14, wy, z1 - 0.11)], glassCol),
+      poly([cam.iso(x0 + 0.24, wy, z0 + 0.2), cam.iso(x0 + 0.52, wy, z0 + 0.2), cam.iso(x0 + 0.78, wy, z1 - 0.2), cam.iso(x0 + 0.5, wy, z1 - 0.2)], glintCol),
+      svgEl("line", { x1: cam.iso(mx, wy, z0 + 0.08)[0], y1: cam.iso(mx, wy, z0 + 0.08)[1], x2: cam.iso(mx, wy, z1 - 0.08)[0], y2: cam.iso(mx, wy, z1 - 0.08)[1], stroke: frameCol, "stroke-width": "1.2" }),
     );
   }
-  const wx = x1 + 0.025;
+  const wx = x1;
   const my = (y0 + y1) / 2;
   return svgEl(
     "g",
     { class: "iso-window" },
-    poly([iso(wx, y0, z0), iso(wx, y1, z0), iso(wx, y1, z1), iso(wx, y0, z1)], frameCol),
-    poly([iso(wx, y0 + 0.14, z0 + 0.11), iso(wx, y1 - 0.14, z0 + 0.11), iso(wx, y1 - 0.14, z1 - 0.11), iso(wx, y0 + 0.14, z1 - 0.11)], glassCol),
-    poly([iso(wx, y0 + 0.24, z0 + 0.2), iso(wx, y0 + 0.52, z0 + 0.2), iso(wx, y0 + 0.78, z1 - 0.2), iso(wx, y0 + 0.5, z1 - 0.2)], glintCol),
-    svgEl("line", { x1: iso(wx, my, z0 + 0.08)[0], y1: iso(wx, my, z0 + 0.08)[1], x2: iso(wx, my, z1 - 0.08)[0], y2: iso(wx, my, z1 - 0.08)[1], stroke: frameCol, "stroke-width": "1.2" }),
+    poly([cam.iso(wx, y0, z0), cam.iso(wx, y1, z0), cam.iso(wx, y1, z1), cam.iso(wx, y0, z1)], frameCol),
+    poly([cam.iso(wx, y0 + 0.14, z0 + 0.11), cam.iso(wx, y1 - 0.14, z0 + 0.11), cam.iso(wx, y1 - 0.14, z1 - 0.11), cam.iso(wx, y0 + 0.14, z1 - 0.11)], glassCol),
+    poly([cam.iso(wx, y0 + 0.24, z0 + 0.2), cam.iso(wx, y0 + 0.52, z0 + 0.2), cam.iso(wx, y0 + 0.78, z1 - 0.2), cam.iso(wx, y0 + 0.5, z1 - 0.2)], glintCol),
+    svgEl("line", { x1: cam.iso(wx, my, z0 + 0.08)[0], y1: cam.iso(wx, my, z0 + 0.08)[1], x2: cam.iso(wx, my, z1 - 0.08)[0], y2: cam.iso(wx, my, z1 - 0.08)[1], stroke: frameCol, "stroke-width": "1.2" }),
   );
 }
 
-// Build 3D upward stairs (rising above z=0 with handrail) or downward stairwell (sunken opening below z=0).
-function buildIsoStaircase(st, insets, ariaLabel, onActivate, defsLayer) {
+// ---------- 3D miniature models for interior items (Shelf, Table, Sofa, Bed, Cabinets) ----------
+function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllowClick, maxHeightCap = null) {
+  const t = (cab.type || "").toLowerCase();
+  const pos = cab.position || "Floor";
+  const baseZ = pos === "Loft" ? 1.44 : pos === "Wall" ? 0.84 : 0;
+
+  const palette = isHere
+    ? {
+        top: "var(--accent)",
+        south: "var(--accent)",
+        east: "var(--iso-wall-ext-dark)",
+        trim: "var(--iso-door-knob)",
+        cushion: "var(--iso-floor-here)",
+      }
+    : {
+        top: "var(--iso-cab-top)",
+        south: "var(--iso-cab-floor)",
+        east: "var(--iso-cab-floor-shade)",
+        trim: "var(--iso-door-frame)",
+        cushion: "var(--iso-wall-in-light)",
+      };
+
+  const parts = [];
+  const pushBox = (bx0, by0, bz0, bx1, by1, bz1, cols) => {
+    parts.push({
+      depth: cam.depth((bx0 + bx1) / 2, (by0 + by1) / 2, (bz0 + bz1) / 2),
+      node: isoBox(cam, bx0, by0, bz0, bx1, by1, bz1, { rimStroke: true, ...cols }),
+    });
+  };
+
+  if (t === "shelf") {
+    const rawH = pos === "Loft" ? 0.62 : pos === "Wall" ? 0.74 : 1.48;
+    const hTot = maxHeightCap !== null && pos === "Floor" ? Math.min(rawH, maxHeightCap) : rawH;
+    const post = Math.min(0.11, (x1 - x0) * 0.14, (y1 - y0) * 0.14);
+    const corners = [
+      [x0, y0, x0 + post, y0 + post],
+      [x1 - post, y0, x1, y0 + post],
+      [x0, y1 - post, x0 + post, y1],
+      [x1 - post, y1 - post, x1, y1],
+    ];
+    for (const [px0, py0, px1, py1] of corners) {
+      pushBox(px0, py0, baseZ, px1, py1, baseZ + hTot, {
+        top: palette.trim, south: palette.trim, east: palette.east,
+      });
+    }
+    const tiers =
+      pos === "Loft" || hTot < 1.05
+        ? [0.08, hTot - 0.08]
+        : [0.14, hTot * 0.52, hTot - 0.08];
+    for (const tz of tiers) {
+      pushBox(x0, y0, baseZ + tz, x1, y1, baseZ + tz + 0.08, {
+        top: palette.top, south: palette.south, east: palette.east,
+      });
+    }
+  } else if ((t === "table" || t === "desk") && pos === "Floor") {
+    const leg = Math.min(0.14, (x1 - x0) * 0.16, (y1 - y0) * 0.16);
+    const topZ0 = 0.72;
+    const topZ1 = 0.84;
+    const inset = 0.05;
+    const legs = [
+      [x0 + inset, y0 + inset, x0 + inset + leg, y0 + inset + leg],
+      [x1 - inset - leg, y0 + inset, x1 - inset, y0 + inset + leg],
+      [x0 + inset, y1 - inset - leg, x0 + inset + leg, y1 - inset],
+      [x1 - inset - leg, y1 - inset - leg, x1 - inset, y1 - inset],
+    ];
+    for (const [lx0, ly0, lx1, ly1] of legs) {
+      pushBox(lx0, ly0, 0, lx1, ly1, topZ0, {
+        top: palette.trim, south: palette.trim, east: palette.east,
+      });
+    }
+    pushBox(x0, y0, topZ0, x1, y1, topZ1, {
+      top: isHere ? "var(--accent)" : "var(--iso-cab-floor-top)",
+      south: palette.south,
+      east: palette.east,
+    });
+  } else if (t === "sofa" && pos === "Floor") {
+    const backT = clamp(Math.min(x1 - x0, y1 - y0) * 0.28, 0.22, 0.44);
+    const armT = clamp(Math.min(x1 - x0, y1 - y0) * 0.2, 0.16, 0.32);
+    const seatTop = isHere ? "var(--accent)" : "var(--iso-cab-loft)";
+    const backTop = isHere ? "var(--accent)" : "var(--iso-wall-ext-light)";
+    const shade = isHere ? "var(--iso-wall-ext-dark)" : "var(--iso-door-panel)";
+
+    // Seat base
+    pushBox(x0, y0, 0.06, x1, y1, 0.42, { top: seatTop, south: palette.south, east: shade });
+
+    // Backrest + armrests oriented by rot (0: faces S -> back on N; 90: faces W -> back on E; 180: back on S; 270: back on W)
+    if (rot === 0) {
+      pushBox(x0, y0, 0.42, x1, y0 + backT, 0.96, { top: backTop, south: backTop, east: shade });
+      pushBox(x0, y0 + backT, 0.42, x0 + armT, y1, 0.68, { top: seatTop, south: palette.south, east: shade });
+      pushBox(x1 - armT, y0 + backT, 0.42, x1, y1, 0.68, { top: seatTop, south: palette.south, east: shade });
+    } else if (rot === 180) {
+      pushBox(x0, y1 - backT, 0.42, x1, y1, 0.96, { top: backTop, south: backTop, east: shade });
+      pushBox(x0, y0, 0.42, x0 + armT, y1 - backT, 0.68, { top: seatTop, south: palette.south, east: shade });
+      pushBox(x1 - armT, y0, 0.42, x1, y1 - backT, 0.68, { top: seatTop, south: palette.south, east: shade });
+    } else if (rot === 90) {
+      pushBox(x1 - backT, y0, 0.42, x1, y1, 0.96, { top: backTop, south: backTop, east: shade });
+      pushBox(x0, y0, 0.42, x1 - backT, y0 + armT, 0.68, { top: seatTop, south: palette.south, east: shade });
+      pushBox(x0, y1 - armT, 0.42, x1 - backT, y1, 0.68, { top: seatTop, south: palette.south, east: shade });
+    } else {
+      pushBox(x0, y0, 0.42, x0 + backT, y1, 0.96, { top: backTop, south: backTop, east: shade });
+      pushBox(x0 + backT, y0, 0.42, x1, y0 + armT, 0.68, { top: seatTop, south: palette.south, east: shade });
+      pushBox(x0 + backT, y1 - armT, 0.42, x1, y1, 0.68, { top: seatTop, south: palette.south, east: shade });
+    }
+  } else if (t === "bed" && pos === "Floor") {
+    const headT = clamp(Math.min(x1 - x0, y1 - y0) * 0.16, 0.16, 0.28);
+    const mattressTop = isHere ? "var(--accent)" : "var(--iso-wall-top)";
+    const blanketTop = isHere ? "var(--accent)" : "var(--iso-cab-loft)";
+    // Bed frame + mattress
+    pushBox(x0, y0, 0, x1, y1, 0.28, { top: palette.trim, south: palette.trim, east: palette.east });
+    pushBox(x0 + 0.06, y0 + 0.06, 0.28, x1 - 0.06, y1 - 0.06, 0.50, {
+      top: mattressTop, south: palette.cushion, east: palette.south,
+    });
+    // Headboard & pillow along back edge per rot
+    if (rot === 0) {
+      pushBox(x0, y0, 0.28, x1, y0 + headT, 1.04, { top: palette.trim, south: palette.trim, east: palette.east });
+      pushBox(x0 + 0.18, y0 + headT + 0.05, 0.50, x1 - 0.18, y0 + headT + 0.48, 0.62, { top: palette.top, south: palette.cushion, east: palette.south });
+      pushBox(x0 + 0.05, y0 + (y1 - y0) * 0.45, 0.50, x1 - 0.05, y1 - 0.05, 0.55, { top: blanketTop, south: blanketTop, east: palette.east });
+    } else if (rot === 180) {
+      pushBox(x0, y1 - headT, 0.28, x1, y1, 1.04, { top: palette.trim, south: palette.trim, east: palette.east });
+      pushBox(x0 + 0.18, y1 - headT - 0.48, 0.50, x1 - 0.18, y1 - headT - 0.05, 0.62, { top: palette.top, south: palette.cushion, east: palette.south });
+      pushBox(x0 + 0.05, y0 + 0.05, 0.50, x1 - 0.05, y1 - (y1 - y0) * 0.45, 0.55, { top: blanketTop, south: blanketTop, east: palette.east });
+    } else if (rot === 90) {
+      pushBox(x1 - headT, y0, 0.28, x1, y1, 1.04, { top: palette.trim, south: palette.trim, east: palette.east });
+      pushBox(x1 - headT - 0.48, y0 + 0.18, 0.50, x1 - headT - 0.05, y1 - 0.18, 0.62, { top: palette.top, south: palette.cushion, east: palette.south });
+    } else {
+      pushBox(x0, y0, 0.28, x0 + headT, y1, 1.04, { top: palette.trim, south: palette.trim, east: palette.east });
+      pushBox(x0 + headT + 0.05, y0 + 0.18, 0.50, x0 + headT + 0.48, y1 - 0.18, 0.62, { top: palette.top, south: palette.cushion, east: palette.south });
+    }
+  } else {
+    // Wardrobe, Cupboard, Cabinet, Drawer, Box, Wall unit, or Loft unit
+    const rawZ1 =
+      pos === "Loft"
+        ? 2.06
+        : pos === "Wall"
+          ? 1.52
+          : t === "drawer"
+            ? 0.90
+            : t === "box"
+              ? 0.58
+              : t === "wardrobe" || t === "cupboard"
+                ? 1.72
+                : 1.32;
+    const z1 = maxHeightCap !== null && pos === "Floor" ? Math.min(rawZ1, maxHeightCap) : rawZ1;
+    const topCol = isHere
+      ? "var(--accent)"
+      : pos === "Floor"
+        ? "var(--iso-cab-floor-top)"
+        : "var(--iso-cab-top)";
+    const southCol = isHere
+      ? "var(--accent)"
+      : pos === "Loft"
+        ? "var(--iso-cab-loft)"
+        : pos === "Wall"
+          ? "var(--iso-cab-wall)"
+          : "var(--iso-cab-floor)";
+    const eastCol = isHere ? "var(--iso-wall-ext-dark)" : pos === "Floor" ? "var(--iso-cab-floor-shade)" : "var(--iso-cab-shade)";
+    pushBox(x0, y0, baseZ, x1, y1, z1, { top: topCol, south: southCol, east: eastCol });
+  }
+
+  const group = sortedSubGroup(cam, parts, {
+    class: `plan-cab ${pos.toLowerCase()} type-${t || "cabinet"}` + (isHere ? " here" : ""),
+  });
+
+  const link = svgEl(
+    "a",
+    {
+      href: `location.html?id=${cab.id}`,
+      "data-cab": String(cab.id),
+      class: "plan-cab-link",
+      "aria-label": `${cab.name} (${cab.code})${cab.type ? ` — ${cab.type}` : ""}${isHere ? " — You are here" : ""}`,
+    },
+    svgEl("title", {}, `${cab.name} (${cab.code})`),
+    group,
+  );
+  link.addEventListener("click", (ev) => {
+    if (!shouldAllowClick()) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+  });
+  return link;
+}
+
+// Push 3D staircase geometry into items3d (supporting rot 0°/90°/180°/270° and hollow open-underneath upward treads).
+function pushIsoStaircase(items3d, cam, st, insets, ariaLabel, onActivate, defsLayer) {
+  const rot = st.rot || 0;
+  const { w: sw, h: sh } = stairDims(rot);
   const x0 = st.x + insets.west;
-  const x1 = st.x + STAIRS_W - insets.east;
+  const x1 = st.x + sw - insets.east;
   const y0 = st.y + insets.north;
-  const y1 = st.y + STAIRS_H - insets.south;
+  const y1 = st.y + sh - insets.south;
   const mx = (x0 + x1) / 2;
+  const my = (y0 + y1) / 2;
+  const steps = 6;
+
+  // Map normalized step slice [u0, u1] in [0..1] (where u=0 is entry/bottom and u=1 is destination/far end) to world [sx0, sy0, sx1, sy1]
+  const sliceBox = (u0, u1, sidePad = 0.04) => {
+    if (rot === 0) {
+      // Entry at South (y1), climbs North (y0)
+      return [x0 + sidePad, y1 - u1 * (y1 - y0), x1 - sidePad, y1 - u0 * (y1 - y0)];
+    }
+    if (rot === 180) {
+      // Entry at North (y0), climbs South (y1)
+      return [x0 + sidePad, y0 + u0 * (y1 - y0), x1 - sidePad, y0 + u1 * (y1 - y0)];
+    }
+    if (rot === 90) {
+      // Entry at West (x0), climbs East (x1)
+      return [x0 + u0 * (x1 - x0), y0 + sidePad, x0 + u1 * (x1 - x0), y1 - sidePad];
+    }
+    // rot === 270: Entry at East (x1), climbs West (x0)
+    return [x1 - u1 * (x1 - x0), y0 + sidePad, x1 - u0 * (x1 - x0), y1 - sidePad];
+  };
+
+  // Map normalized (u along climb 0..1, v across width -0.5..0.5) to world [gx, gy]
+  const stairPt = (u, v = 0) => {
+    if (rot === 0) return [mx + v * (x1 - x0), y1 - u * (y1 - y0)];
+    if (rot === 180) return [mx - v * (x1 - x0), y0 + u * (y1 - y0)];
+    if (rot === 90) return [x0 + u * (x1 - x0), my + v * (y1 - y0)];
+    return [x1 - u * (x1 - x0), my - v * (y1 - y0)];
+  };
 
   if (st.direction === "down") {
     const clipId = `iso-stair-clip-${++clipSeq}`;
@@ -660,60 +1219,62 @@ function buildIsoStaircase(st, insets, ariaLabel, onActivate, defsLayer) {
       svgEl(
         "clipPath",
         { id: clipId },
-        poly([iso(x0, y0, 0), iso(x1, y0, 0), iso(x1, y1, 0), iso(x0, y1, 0)], "#000"),
+        poly([cam.iso(x0, y0, 0), cam.iso(x1, y0, 0), cam.iso(x1, y1, 0), cam.iso(x0, y1, 0)], "#000"),
       ),
     );
 
-    const steps = 6;
-    const wellNodes = [
-      poly([iso(x0, y0, 0), iso(x1, y0, 0), iso(x1, y1, -1.55), iso(x0, y1, -1.55)], "var(--iso-wall-ext-dark)"),
-      poly([iso(x0, y0, 0), iso(x0, y1, 0), iso(x0, y1, -1.55), iso(x0, y0, -1.55)], "var(--iso-wall-ext-light)"),
+    const wellWalls = [
+      poly([cam.iso(x0, y0, 0), cam.iso(x1, y0, 0), cam.iso(x1, y0, -1.55), cam.iso(x0, y0, -1.55)], "var(--iso-wall-ext-dark)"),
+      poly([cam.iso(x0, y1, 0), cam.iso(x1, y1, 0), cam.iso(x1, y1, -1.55), cam.iso(x0, y1, -1.55)], "var(--iso-wall-ext-dark)"),
+      poly([cam.iso(x0, y0, 0), cam.iso(x0, y1, 0), cam.iso(x0, y1, -1.55), cam.iso(x0, y0, -1.55)], "var(--iso-wall-ext-light)"),
+      poly([cam.iso(x1, y0, 0), cam.iso(x1, y1, 0), cam.iso(x1, y1, -1.55), cam.iso(x1, y0, -1.55)], "var(--iso-wall-ext-light)"),
     ];
+    const stepParts = [];
     for (let i = 0; i < steps; i++) {
-      const sy0 = y0 + (i * (y1 - y0)) / steps;
-      const sy1 = y0 + ((i + 1) * (y1 - y0)) / steps;
+      const [bx0, by0, bx1, by1] = sliceBox(i / steps, (i + 1) / steps, 0.05);
       const zTop = -0.14 - i * 0.22;
       const zBot = zTop - 0.26;
-      wellNodes.push(
-        isoBox(x0 + 0.05, sy0, zBot, x1 - 0.05, sy1, zTop, {
+      stepParts.push({
+        depth: cam.depth((bx0 + bx1) / 2, (by0 + by1) / 2, zTop),
+        node: isoBox(cam, bx0, by0, zBot, bx1, by1, zTop, {
           top: "var(--iso-cab-floor-top)",
           south: "var(--iso-door-shade)",
           east: "var(--iso-door-panel)",
           rimStroke: true,
         }),
-      );
+      });
     }
-    const a0 = iso(mx, y0 + 0.45, -0.12);
-    const a1 = iso(mx, y0 + (y1 - y0) * 0.58, -0.78);
-    const ahL = iso(mx - 0.42, y0 + (y1 - y0) * 0.44, -0.62);
-    const ahR = iso(mx + 0.42, y0 + (y1 - y0) * 0.44, -0.62);
-    wellNodes.push(
+    stepParts.sort((a, b) => a.depth - b.depth);
+
+    const a0 = cam.iso(...stairPt(0.14, 0), -0.12);
+    const a1 = cam.iso(...stairPt(0.62, 0), -0.78);
+    const ahL = cam.iso(...stairPt(0.46, -0.16), -0.62);
+    const ahR = cam.iso(...stairPt(0.46, 0.16), -0.62);
+    const arrowNodes = [
       svgEl("line", { x1: a0[0], y1: a0[1], x2: a1[0], y2: a1[1], stroke: "var(--iso-door-knob)", "stroke-width": "1.9", "stroke-linecap": "round" }),
       svgEl("polyline", { points: pts([ahL, a1, ahR]), fill: "none", stroke: "var(--iso-door-knob)", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" }),
-    );
+    ];
 
-    const clippedWell = svgEl("g", { "clip-path": `url(#${clipId})` }, wellNodes);
+    const clippedWell = svgEl("g", { "clip-path": `url(#${clipId})` }, ...wellWalls, ...stepParts.map((p) => p.node), ...arrowNodes);
     const rimBorder = poly(
-      [iso(x0, y0, 0.02), iso(x1, y0, 0.02), iso(x1, y1, 0.02), iso(x0, y1, 0.02)],
+      [cam.iso(x0, y0, 0.02), cam.iso(x1, y0, 0.02), cam.iso(x1, y1, 0.02), cam.iso(x0, y1, 0.02)],
       "none",
       { stroke: "var(--iso-door-frame)", "stroke-width": "1.5" },
     );
+
+    // 3-sided safety guardrail around the sunken stairwell (open at u=0 entry)
     const railH = 0.72;
     const railCol = "var(--iso-door-frame)";
-    const posts = [
-      [x0, y0 + 0.12],
-      [x0, y1],
-      [x1, y1],
-      [x1, y0 + 0.12],
-    ].map(([px, py]) =>
+    const railCorners = [stairPt(0.06, -0.48), stairPt(0.98, -0.48), stairPt(0.98, 0.48), stairPt(0.06, 0.48)];
+    const posts = railCorners.map(([px, py]) =>
       svgEl("line", {
-        x1: iso(px, py, 0.02)[0], y1: iso(px, py, 0.02)[1],
-        x2: iso(px, py, railH)[0], y2: iso(px, py, railH)[1],
+        x1: cam.iso(px, py, 0.02)[0], y1: cam.iso(px, py, 0.02)[1],
+        x2: cam.iso(px, py, railH)[0], y2: cam.iso(px, py, railH)[1],
         stroke: railCol, "stroke-width": "1.7", "stroke-linecap": "round",
       }),
     );
     const topRail = svgEl("polyline", {
-      points: pts([iso(x0, y0 + 0.12, railH), iso(x0, y1, railH), iso(x1, y1, railH), iso(x1, y0 + 0.12, railH)]),
+      points: pts(railCorners.map(([px, py]) => cam.iso(px, py, railH))),
       fill: "none",
       stroke: railCol,
       "stroke-width": "2.0",
@@ -721,76 +1282,237 @@ function buildIsoStaircase(st, insets, ariaLabel, onActivate, defsLayer) {
       "stroke-linejoin": "round",
     });
 
-    return svgEl(
+    items3d.push({
+      depth: cam.depth(mx, my, -0.35),
+      node: svgEl(
+        "g",
+        {
+          class: "plan-stairs plan-stairs-down",
+          role: "button",
+          "aria-label": ariaLabel,
+          onclick: onActivate,
+        },
+        clippedWell,
+        rimBorder,
+        ...posts,
+        topRail,
+      ),
+    });
+    return;
+  }
+
+  // Upward stairs: open-underneath angled treads so shelves/cabinets can sit neatly in the free space under the upper steps!
+  // Entry landing pad only covers the low entry half (u = 0..0.5), leaving the floor under u = 0.5..1.0 open!
+  const [padX0, padY0, padX1, padY1] = sliceBox(0, 0.5, 0);
+  items3d.push({
+    depth: cam.depth((padX0 + padX1) / 2, (padY0 + padY1) / 2, 0.02),
+    node: svgEl(
       "g",
-      {
-        class: "plan-stairs plan-stairs-down",
-        role: "button",
-        "aria-label": ariaLabel,
-        onclick: onActivate,
-      },
-      clippedWell,
-      rimBorder,
-      ...posts,
-      topRail,
-    );
-  }
+      { class: "plan-stairs plan-stairs-up", onclick: onActivate },
+      poly(
+        [cam.iso(padX0, padY0, 0.01), cam.iso(padX1, padY0, 0.01), cam.iso(padX1, padY1, 0.01), cam.iso(padX0, padY1, 0.01)],
+        "var(--iso-floor-sel)",
+        { stroke: "var(--iso-door-frame)", "stroke-width": "0.65" },
+      ),
+    ),
+  });
 
-  // Upward stairs: landing pad + 6 ascending steps + sloped handrail + upward arrow
-  const basePad = poly(
-    [iso(x0, y0, 0.01), iso(x1, y0, 0.01), iso(x1, y1, 0.01), iso(x0, y1, 0.01)],
-    "var(--iso-floor-sel)",
-    { stroke: "var(--iso-door-frame)", "stroke-width": "0.7" },
-  );
-  const steps = 6;
-  const stepNodes = [basePad];
+  // Push each step individually into items3d so high treads (z = 1.0..1.98) depth-sort cleanly ABOVE any under-stairs shelf!
   for (let i = 0; i < steps; i++) {
-    const sy0 = y0 + (i * (y1 - y0)) / steps;
-    const sy1 = y0 + ((i + 1) * (y1 - y0)) / steps;
-    const z1 = ((steps - i) / steps) * 1.9;
-    stepNodes.push(
-      isoBox(x0 + 0.04, sy0, 0, x1 - 0.04, sy1, z1, {
-        top: "var(--iso-cab-top)",
-        south: "var(--iso-door)",
-        east: "var(--iso-door-shade)",
-        rimStroke: true,
-      }),
-    );
+    const u0 = i / steps;
+    const u1 = (i + 1) / steps;
+    const [bx0, by0, bx1, by1] = sliceBox(u0, u1, 0.04);
+    const zTop = ((i + 1) / steps) * 1.98;
+    const zBot = i === 0 ? 0 : Math.max(0, zTop - 0.36);
+    items3d.push({
+      depth: cam.depth((bx0 + bx1) / 2, (by0 + by1) / 2, (zBot + zTop) / 2),
+      node: svgEl(
+        "g",
+        {
+          class: "plan-stairs plan-stairs-up",
+          role: i === steps - 1 ? "button" : null,
+          "aria-label": i === steps - 1 ? ariaLabel : null,
+          onclick: onActivate,
+        },
+        isoBox(cam, bx0, by0, zBot, bx1, by1, zTop, {
+          top: "var(--iso-cab-top)",
+          south: "var(--iso-door)",
+          east: "var(--iso-door-shade)",
+          rimStroke: true,
+        }),
+      ),
+    });
   }
-  const railX = x1 - 0.06;
-  const botPost = [iso(railX, y1 - 0.12, 0.28), iso(railX, y1 - 0.12, 0.98)];
-  const topPost = [iso(railX, y0 + 0.16, 1.9), iso(railX, y0 + 0.16, 2.45)];
+
+  // Sloped handrail + climb arrow on top of the treads
+  const [rx0, ry0] = stairPt(0.06, 0.46);
+  const [rx1, ry1] = stairPt(0.95, 0.46);
+  const botPost = [cam.iso(rx0, ry0, 0.28), cam.iso(rx0, ry0, 0.96)];
+  const topPost = [cam.iso(rx1, ry1, 1.95), cam.iso(rx1, ry1, 2.48)];
   const railCol = "var(--iso-door-frame)";
-  stepNodes.push(
-    svgEl("line", { x1: botPost[0][0], y1: botPost[0][1], x2: botPost[1][0], y2: botPost[1][1], stroke: railCol, "stroke-width": "1.8", "stroke-linecap": "round" }),
-    svgEl("line", { x1: topPost[0][0], y1: topPost[0][1], x2: topPost[1][0], y2: topPost[1][1], stroke: railCol, "stroke-width": "1.8", "stroke-linecap": "round" }),
-    svgEl("line", { x1: botPost[1][0], y1: botPost[1][1], x2: topPost[1][0], y2: topPost[1][1], stroke: railCol, "stroke-width": "2.2", "stroke-linecap": "round" }),
-  );
-  const a0 = iso(mx, y1 - 0.42, 0.42);
-  const a1 = iso(mx, y0 + 0.55, 1.88);
-  const ahL = iso(mx - 0.42, y0 + 1.1, 1.56);
-  const ahR = iso(mx + 0.42, y0 + 1.1, 1.56);
-  stepNodes.push(
-    svgEl("line", { x1: a0[0], y1: a0[1], x2: a1[0], y2: a1[1], stroke: "var(--iso-door-frame)", "stroke-width": "2.0", "stroke-linecap": "round" }),
-    svgEl("polyline", { points: pts([ahL, a1, ahR]), fill: "none", stroke: "var(--iso-door-frame)", "stroke-width": "2.0", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+  const a0 = cam.iso(...stairPt(0.14, 0), 0.44);
+  const a1 = cam.iso(...stairPt(0.86, 0), 1.92);
+  const ahL = cam.iso(...stairPt(0.70, -0.15), 1.62);
+  const ahR = cam.iso(...stairPt(0.70, 0.15), 1.62);
+
+  items3d.push({
+    depth: cam.depth(mx, my, 2.05),
+    node: svgEl(
+      "g",
+      { class: "plan-stairs plan-stairs-up", onclick: onActivate },
+      svgEl("line", { x1: botPost[0][0], y1: botPost[0][1], x2: botPost[1][0], y2: botPost[1][1], stroke: railCol, "stroke-width": "1.8", "stroke-linecap": "round" }),
+      svgEl("line", { x1: topPost[0][0], y1: topPost[0][1], x2: topPost[1][0], y2: topPost[1][1], stroke: railCol, "stroke-width": "1.8", "stroke-linecap": "round" }),
+      svgEl("line", { x1: botPost[1][0], y1: botPost[1][1], x2: topPost[1][0], y2: topPost[1][1], stroke: railCol, "stroke-width": "2.2", "stroke-linecap": "round" }),
+      svgEl("line", { x1: a0[0], y1: a0[1], x2: a1[0], y2: a1[1], stroke: railCol, "stroke-width": "2.0", "stroke-linecap": "round" }),
+      svgEl("polyline", { points: pts([ahL, a1, ahR]), fill: "none", stroke: railCol, "stroke-width": "2.0", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+    ),
+  });
+}
+
+// Exact top-surface Z height of a 3D interior container/furniture model so map pins sit right on top.
+export function interiorItemTopZ(cab, isUnderStairs = false) {
+  if (!cab) return 1.32;
+  const t = (cab.type || "").toLowerCase();
+  const pos = cab.position || "Floor";
+  if (pos === "Loft") return 2.06;
+  if (pos === "Wall") return t === "shelf" ? 1.58 : 1.52;
+  const cap = (v) => (isUnderStairs ? Math.min(v, 0.92) : v);
+  if (t === "shelf") return cap(1.48);
+  if (t === "table" || t === "desk") return 0.84;
+  if (t === "sofa") return 0.92;
+  if (t === "bed") return 0.62;
+  if (t === "drawer") return 0.90;
+  if (t === "box") return 0.58;
+  if (t === "wardrobe" || t === "cupboard") return cap(1.72);
+  return cap(1.32);
+}
+
+// Compute the exact 3D world anchor { gx, gy, baseZ, tipZ, onContainer } for a pinned item or place on this floor.
+export function computePinAnchor(focus, here, plan, childrenOf, stairsList = []) {
+  if (!focus?.roomId || !plan.has(focus.roomId)) return null;
+  if (!here.some((r) => r.id === focus.roomId)) return null;
+  const e = plan.get(focus.roomId);
+
+  if (focus.cabinetId) {
+    const cabs = childrenOf(focus.roomId);
+    const cab = cabs.find((c) => c.id === focus.cabinetId);
+    const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList);
+    const slot = interiorSlots.get(focus.cabinetId);
+    if (cab && slot) {
+      const worldRect = { x: e.x + slot.x, y: e.y + slot.y, w: slot.w, h: slot.h };
+      const isUnderStairs =
+        (cab.position || "Floor") === "Floor" &&
+        stairsList.some((st) => st.direction !== "down" && overlaps(worldRect, stairRect(st)));
+      const gx = e.x + slot.x + slot.w / 2;
+      const gy = e.y + slot.y + slot.h / 2;
+      const baseZ = interiorItemTopZ(cab, isUnderStairs);
+      const tipZ = Math.max(baseZ + 0.42, WALL_CUT_H + 0.65);
+      return { gx, gy, baseZ, tipZ, onContainer: true };
+    }
+  }
+
+  return {
+    gx: e.x + e.w / 2,
+    gy: e.y + e.h / 2,
+    baseZ: 0.06,
+    tipZ: 0.96,
+    onContainer: false,
+  };
+}
+
+function isoRingPoints(cam, gx, gy, gz, radius, segments = 16) {
+  const ring = [];
+  for (let i = 0; i < segments; i++) {
+    const ang = (i / segments) * Math.PI * 2;
+    ring.push(cam.iso(gx + Math.cos(ang) * radius, gy + Math.sin(ang) * radius, gz));
+  }
+  return pts(ring);
+}
+
+// Build highlighted 3D map pin (pulsing target ring + vertical stem + bobbing teardrop pin) rendered above walls.
+function buildIsoMapPin(cam, anchor, pinInfo, shouldAllowClick) {
+  const { gx, gy, baseZ, tipZ } = anchor;
+  const [bx, by] = cam.iso(gx, gy, baseZ);
+  const [tx, ty] = cam.iso(gx, gy, tipZ);
+
+  const pulseRing = svgEl("polygon", {
+    points: isoRingPoints(cam, gx, gy, baseZ, anchor.onContainer ? 0.68 : 0.92),
+    class: "iso-pin-pulse",
+  });
+  const targetRing = svgEl("polygon", {
+    points: isoRingPoints(cam, gx, gy, baseZ, anchor.onContainer ? 0.36 : 0.48),
+    class: "iso-pin-ring",
+  });
+  const baseDot = svgEl("circle", {
+    cx: bx.toFixed(1),
+    cy: by.toFixed(1),
+    r: "2.4",
+    class: "iso-pin-dot",
+  });
+
+  const stemHalo = svgEl("line", {
+    x1: bx.toFixed(1),
+    y1: by.toFixed(1),
+    x2: tx.toFixed(1),
+    y2: ty.toFixed(1),
+    class: "iso-pin-stem-halo",
+  });
+  const stem = svgEl("line", {
+    x1: bx.toFixed(1),
+    y1: by.toFixed(1),
+    x2: tx.toFixed(1),
+    y2: ty.toFixed(1),
+    class: "iso-pin-stem",
+  });
+
+  const head = svgEl(
+    "g",
+    { transform: `translate(${tx.toFixed(1)},${ty.toFixed(1)})` },
+    svgEl(
+      "g",
+      { class: "iso-map-pin-bob" },
+      svgEl("path", {
+        d: "M 0 0 C -3.6 -5.6 -9.8 -10.8 -9.8 -17 A 9.8 9.8 0 1 1 9.8 -17 C 9.8 -10.8 3.6 -5.6 0 0 Z",
+        class: "iso-map-pin-body",
+      }),
+      svgEl("circle", { cx: "0", cy: "-17", r: "3.9", class: "iso-map-pin-core" }),
+    ),
   );
 
-  return svgEl(
-    "g",
-    {
-      class: "plan-stairs plan-stairs-up",
-      role: "button",
-      "aria-label": ariaLabel,
-      onclick: onActivate,
-    },
-    stepNodes,
-  );
+  const labelText = pinInfo?.subLabel ? `${pinInfo.label} — ${pinInfo.subLabel}` : pinInfo?.label || "Pinned here";
+  const content = [svgEl("title", {}, labelText), pulseRing, targetRing, stemHalo, stem, baseDot, head];
+
+  if (pinInfo?.href) {
+    const link = svgEl(
+      "a",
+      {
+        href: pinInfo.href,
+        class: "iso-map-pin",
+        "aria-label": `Pinned on map: ${labelText}`,
+      },
+      content,
+    );
+    link.addEventListener("click", (ev) => {
+      if (!shouldAllowClick()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    });
+    return { node: link, tx, ty };
+  }
+
+  return {
+    node: svgEl("g", { class: "iso-map-pin", role: "img", "aria-label": `Pinned on map: ${labelText}` }, content),
+    tx,
+    ty,
+  };
 }
 
 export function homeMinimap({
   locations = [],
   floors: floorsIn = [],
   activeLocationId = null,
+  pin = undefined,
   allowArrange = false,
   title = "Map of your home",
 } = {}) {
@@ -798,7 +1520,22 @@ export function homeMinimap({
   if (!rooms.length) return null;
 
   const byId = new Map(locations.map((l) => [l.id, l]));
-  const focus = resolveFocus(byId, activeLocationId);
+  const resolvePinState = (locId, pinOpt) => {
+    const foc = resolveFocus(byId, locId);
+    let resolvedPin = null;
+    if (pinOpt && typeof pinOpt === "object" && pinOpt.label) {
+      resolvedPin = pinOpt;
+    } else if (pinOpt !== false && foc.targetLoc) {
+      resolvedPin = {
+        label: foc.targetLoc.name,
+        subLabel: foc.targetLoc.code,
+        href: null,
+      };
+    }
+    return { foc, resolvedPin };
+  };
+
+  let { foc: focus, resolvedPin: activePin } = resolvePinState(activeLocationId, pin);
   const floors = !floorsIn.length
     ? [{ id: null, name: "Ground floor", level: 0, stairs_x: null, stairs_y: null, stairs: [] }]
     : [...floorsIn].sort((a, b) => a.level - b.level || a.id - b.id);
@@ -810,19 +1547,91 @@ export function homeMinimap({
 
   const roomsOnFloor = (fid) => rooms.filter((r) => plan.has(r.id) && plan.get(r.id).floor_id === fid);
   const hasContentOnFloor = (fid) => roomsOnFloor(fid).length > 0 || (stairs.get(fid) || []).length > 0;
+  const pinnedFloorId = () => (focus.roomId && plan.has(focus.roomId) ? plan.get(focus.roomId).floor_id : null);
   const initialFloorId =
-    focus.roomId && plan.has(focus.roomId)
-      ? plan.get(focus.roomId).floor_id
+    pinnedFloorId() !== null
+      ? pinnedFloorId()
       : roomsOnFloor(defaultFloorId).length
         ? defaultFloorId
         : (floors.find((f) => hasContentOnFloor(f.id)) ?? floors[0]).id;
   let currentFloorId = initialFloorId;
   let stairStatusText = null;
-  let zoomed = false;
+  let maxZoom = sanitizeMaxZoom(getCachedAppSettings().map_max_zoom);
+  let zoomScale = MIN_ZOOM;
+  let isPinching = false;
+  let rotationLocked = true; // Locked by default so mobile page scroll never accidentally spins the map
+  let yawDeg = savedYaw();
+  let suppressClickUntil = 0;
+
+  // Live DOM refs so pinch / wheel / button zoom updates styles & scroll in place without rebuilding viewportEl
+  let activeViewportEl = null;
+  let activePlanEl = null;
+  let zoomOutBtn = null;
+  let zoomInBtn = null;
+  let zoomResetBtn = null;
+
+  const shouldAllowClick = () => !isPinching && Date.now() >= suppressClickUntil;
 
   const root = h("section", { class: "card minimap no-print", "aria-label": title });
 
+  function syncZoomToolbarDom() {
+    const isZoomed = zoomScale > MIN_ZOOM + 0.001;
+    if (zoomOutBtn) zoomOutBtn.disabled = !isZoomed;
+    if (zoomInBtn) zoomInBtn.disabled = zoomScale >= maxZoom - 0.001;
+    if (zoomResetBtn) {
+      zoomResetBtn.hidden = !isZoomed;
+      zoomResetBtn.textContent = `${Math.round(zoomScale * 100)}%`;
+      zoomResetBtn.setAttribute("aria-label", `Zoomed to ${Math.round(zoomScale * 100)}%. Tap to fit map at 100%`);
+    }
+  }
+
+  function applyZoomInPlace(targetScale, focalPoint = null) {
+    const prevScale = zoomScale;
+    const nextScale = clampZoom(targetScale, maxZoom);
+    zoomScale = nextScale;
+    const isZoomed = nextScale > MIN_ZOOM + 0.001;
+
+    if (activePlanEl && activeViewportEl) {
+      const fx = focalPoint ? focalPoint.x : activeViewportEl.clientWidth / 2;
+      const fy = focalPoint ? focalPoint.y : activeViewportEl.clientHeight / 2;
+      const prevScrollLeft = activeViewportEl.scrollLeft;
+      const prevScrollTop = activeViewportEl.scrollTop;
+
+      activePlanEl.style.width = isZoomed ? `${(nextScale * 100).toFixed(2)}%` : "100%";
+      activePlanEl.classList.toggle("zoomed", isZoomed);
+      activeViewportEl.classList.toggle("is-zoomed", isZoomed);
+
+      if (isZoomed && Math.abs(nextScale - prevScale) > 0.0005) {
+        const nextScroll = computeZoomScroll({
+          prevScale,
+          nextScale,
+          scrollLeft: prevScrollLeft,
+          scrollTop: prevScrollTop,
+          focalX: fx,
+          focalY: fy,
+        });
+        activeViewportEl.scrollLeft = nextScroll.scrollLeft;
+        activeViewportEl.scrollTop = nextScroll.scrollTop;
+      } else if (!isZoomed) {
+        activeViewportEl.scrollLeft = 0;
+        activeViewportEl.scrollTop = 0;
+      }
+    }
+    syncZoomToolbarDom();
+  }
+
+  // Sync household max_map_zoom from backend /api/settings seamlessly
+  loadAppSettings().then((cfg) => {
+    const serverMax = sanitizeMaxZoom(cfg?.map_max_zoom);
+    if (serverMax !== maxZoom) {
+      maxZoom = serverMax;
+      zoomScale = clampZoom(zoomScale, maxZoom);
+      paint();
+    }
+  });
+
   function activateStair(st, fromFloor) {
+    if (!shouldAllowClick()) return;
     const target = targetFloorForStair(floors, currentFloorId, st.direction);
     if (target) {
       currentFloorId = target.id;
@@ -838,35 +1647,45 @@ export function homeMinimap({
     }
   }
 
-  function buildIsoPlan(here, stairsList, floorObj) {
+  // Populate svgEl and stair badge overlay inside planEl for the current yawDeg without rebuilding planEl/viewportEl.
+  function populateIsoScene(planEl, svg, stairLayer, here, stairsList, floorObj) {
     const { cellAt, stairGapH, stairGapV } = computeStairWallGaps(here, plan, stairsList);
 
     const allRects = [
       ...here.map((r) => plan.get(r.id)),
-      ...stairsList.map((st) => ({ x: st.x, y: st.y, w: STAIRS_W, h: STAIRS_H })),
+      ...stairsList.map((st) => stairRect(st)),
     ];
     const gxMin = Math.min(...allRects.map((r) => r.x));
     const gxMax = Math.max(...allRects.map((r) => r.x + r.w));
     const gyMin = Math.min(...allRects.map((r) => r.y));
     const gyMax = Math.max(...allRects.map((r) => r.y + r.h));
+    const cx = (gxMin + gxMax) / 2;
+    const cy = (gyMin + gyMax) / 2;
 
-    // Tight framing around actual placed rooms & stairs so the 3D model stays large on mobile screens
+    const cam = createCamera(cx, cy, yawDeg);
+    const pinAnchor = activePin ? computePinAnchor(focus, here, plan, childrenOf, stairsList) : null;
+
+    // Tight framing around actual placed rooms, stairs & any elevated map pin at the current rotation angle
     const samplePts = [];
     for (const r of here) {
       const e = plan.get(r.id);
-      for (const gx of [e.x - 0.35, e.x + e.w + 0.5]) {
-        for (const gy of [e.y - 0.35, e.y + e.h + 0.55]) {
-          samplePts.push(iso(gx, gy, 0), iso(gx, gy, WALL_H + 0.2));
+      for (const gx of [e.x - 0.35, e.x + e.w + 0.45]) {
+        for (const gy of [e.y - 0.35, e.y + e.h + 0.45]) {
+          samplePts.push(cam.iso(gx, gy, 0), cam.iso(gx, gy, WALL_H + 0.2));
         }
       }
     }
     for (const st of stairsList) {
+      const { w: sw, h: sh } = stairDims(st.rot || 0);
       const zBot = st.direction === "down" ? -1.45 : 0;
-      for (const gx of [st.x - 0.25, st.x + STAIRS_W + 0.25]) {
-        for (const gy of [st.y - 0.25, st.y + STAIRS_H + 0.25]) {
-          samplePts.push(iso(gx, gy, zBot), iso(gx, gy, WALL_H + 0.3));
+      for (const gx of [st.x - 0.25, st.x + sw + 0.25]) {
+        for (const gy of [st.y - 0.25, st.y + sh + 0.25]) {
+          samplePts.push(cam.iso(gx, gy, zBot), cam.iso(gx, gy, WALL_H + 0.3));
         }
       }
+    }
+    if (pinAnchor) {
+      samplePts.push(cam.iso(pinAnchor.gx, pinAnchor.gy, pinAnchor.tipZ + 1.85));
     }
     const minX = Math.min(...samplePts.map((p) => p[0])) - 6;
     const maxX = Math.max(...samplePts.map((p) => p[0])) + 6;
@@ -875,27 +1694,32 @@ export function homeMinimap({
     const vbW = Math.max(40, maxX - minX);
     const vbH = Math.max(30, maxY - minY);
 
+    svg.setAttribute("viewBox", `${minX.toFixed(1)} ${minY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}`);
+    planEl.style.aspectRatio = `${vbW.toFixed(1)} / ${vbH.toFixed(1)}`;
+
     const defsLayer = svgEl("defs");
     const groundLayer = svgEl("g", { class: "iso-ground", "aria-hidden": "true" });
     for (let gx = gxMin - 1; gx <= gxMax + 1; gx += 2) {
-      const [x1, y1] = iso(gx, gyMin - 1.1, 0);
-      const [x2, y2] = iso(gx, gyMax + 1.1, 0);
+      const [x1, y1] = cam.iso(gx, gyMin - 1.1, 0);
+      const [x2, y2] = cam.iso(gx, gyMax + 1.1, 0);
       groundLayer.append(svgEl("line", { x1, y1, x2, y2, stroke: "var(--iso-grid)", "stroke-width": "0.65" }));
     }
     for (let gy = gyMin - 1; gy <= gyMax + 1; gy += 2) {
-      const [x1, y1] = iso(gxMin - 1.1, gy, 0);
-      const [x2, y2] = iso(gxMax + 1.1, gy, 0);
+      const [x1, y1] = cam.iso(gxMin - 1.1, gy, 0);
+      const [x2, y2] = cam.iso(gxMax + 1.1, gy, 0);
       groundLayer.append(svgEl("line", { x1, y1, x2, y2, stroke: "var(--iso-grid)", "stroke-width": "0.65" }));
     }
+    const shDx = cam.cosA * 0.35 + cam.sinA * 0.1;
+    const shDy = cam.cosA * 0.42 - cam.sinA * 0.1;
     for (const room of here) {
       const e = plan.get(room.id);
       groundLayer.append(
         poly(
           [
-            iso(e.x + 0.35, e.y + 0.45, 0),
-            iso(e.x + e.w + 0.35, e.y + 0.45, 0),
-            iso(e.x + e.w + 0.35, e.y + e.h + 0.45, 0),
-            iso(e.x + 0.35, e.y + e.h + 0.45, 0),
+            cam.iso(e.x + shDx, e.y + shDy, 0),
+            cam.iso(e.x + e.w + shDx, e.y + shDy, 0),
+            cam.iso(e.x + e.w + shDx, e.y + e.h + shDy, 0),
+            cam.iso(e.x + shDx, e.y + e.h + shDy, 0),
           ],
           "var(--iso-shadow)",
           { stroke: "none" },
@@ -903,9 +1727,15 @@ export function homeMinimap({
       );
     }
 
-    // Floors + compact ground-painted room labels (drawn underneath walls & foreground rooms so nothing is blocked)
+    // Room floors sorted back-to-front + compact ground-painted room labels
     const floorLayer = svgEl("g", { class: "iso-floors" });
-    for (const room of here) {
+    const sortedRooms = [...here].sort((ra, rb) => {
+      const ea = plan.get(ra.id);
+      const eb = plan.get(rb.id);
+      return cam.depth(ea.x + ea.w / 2, ea.y + ea.h / 2) - cam.depth(eb.x + eb.w / 2, eb.y + eb.h / 2);
+    });
+
+    for (const room of sortedRooms) {
       const e = plan.get(room.id);
       const isHere = focus.roomId === room.id;
       const fillVar = isHere ? "var(--iso-floor-here)" : "var(--iso-floor)";
@@ -916,33 +1746,35 @@ export function homeMinimap({
         "aria-label": `${room.name} (${room.code})${isHere ? " — You are here" : ""}`,
         "aria-current": isHere ? "location" : null,
       });
+      rg.addEventListener("click", (ev) => {
+        if (!shouldAllowClick()) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      });
+
       rg.append(
         poly(
-          [iso(e.x, e.y, 0), iso(e.x + e.w, e.y, 0), iso(e.x + e.w, e.y + e.h, 0), iso(e.x, e.y + e.h, 0)],
+          [cam.iso(e.x, e.y, 0), cam.iso(e.x + e.w, e.y, 0), cam.iso(e.x + e.w, e.y + e.h, 0), cam.iso(e.x, e.y + e.h, 0)],
           fillVar,
         ),
       );
       for (let gx = e.x + 1; gx < e.x + e.w; gx++) {
-        const [x1, y1] = iso(gx, e.y + 0.08, 0);
-        const [x2, y2] = iso(gx, e.y + e.h - 0.08, 0);
+        const [x1, y1] = cam.iso(gx, e.y + 0.08, 0);
+        const [x2, y2] = cam.iso(gx, e.y + e.h - 0.08, 0);
         rg.append(svgEl("line", { x1, y1, x2, y2, stroke: "var(--iso-plank)", "stroke-width": "0.6" }));
       }
-      rg.append(
-        poly([iso(e.x, e.y, 0), iso(e.x + e.w, e.y, 0), iso(e.x + e.w, e.y + 0.42, 0), iso(e.x, e.y + 0.42, 0)], "var(--iso-ao)", { stroke: "none" }),
-        poly([iso(e.x, e.y, 0), iso(e.x + 0.42, e.y, 0), iso(e.x + 0.42, e.y + e.h, 0), iso(e.x, e.y + e.h, 0)], "var(--iso-ao)", { stroke: "none" }),
-      );
       if (isHere) {
         const pad = 0.24;
         rg.append(
           poly(
-            [iso(e.x + pad, e.y + pad, 0), iso(e.x + e.w - pad, e.y + pad, 0), iso(e.x + e.w - pad, e.y + e.h - pad, 0), iso(e.x + pad, e.y + e.h - pad, 0)],
+            [cam.iso(e.x + pad, e.y + pad, 0), cam.iso(e.x + e.w - pad, e.y + pad, 0), cam.iso(e.x + e.w - pad, e.y + e.h - pad, 0), cam.iso(e.x + pad, e.y + e.h - pad, 0)],
             "none",
             { stroke: "var(--accent)", "stroke-width": "1.6" },
           ),
         );
       }
 
-      // Ground-stuck room label clipped inside this room's floor polygon
       const roomClipId = `iso-room-clip-${++clipSeq}`;
       const cPad = 0.14;
       defsLayer.append(
@@ -951,27 +1783,21 @@ export function homeMinimap({
           { id: roomClipId },
           poly(
             [
-              iso(e.x + cPad, e.y + cPad, 0),
-              iso(e.x + e.w - cPad, e.y + cPad, 0),
-              iso(e.x + e.w - cPad, e.y + e.h - cPad, 0),
-              iso(e.x + cPad, e.y + e.h - cPad, 0),
+              cam.iso(e.x + cPad, e.y + cPad, 0),
+              cam.iso(e.x + e.w - cPad, e.y + cPad, 0),
+              cam.iso(e.x + e.w - cPad, e.y + e.h - cPad, 0),
+              cam.iso(e.x + cPad, e.y + e.h - cPad, 0),
             ],
             "#000",
           ),
         ),
       );
 
-      const cabs = childrenOf(room.id);
-      const hasWestCab = cabs.some((c) => c.position === "Wall" || (c.position || "Floor") === "Floor");
-      const hasLoftCab = cabs.some((c) => c.position === "Loft");
-      const fx = e.w <= 4 ? 0.42 : hasWestCab ? 0.54 : 0.47;
-      const fy = e.h <= 4 ? 0.42 : hasLoftCab ? 0.51 : 0.45;
-      const [lx, ly] = iso(e.x + e.w * fx, e.y + e.h * fy, 0.02);
-
+      const [lx, ly] = cam.iso(e.x + e.w * 0.5, e.y + e.h * 0.5, 0.02);
       const minDim = Math.min(e.w, e.h);
       const maxTextW = (e.w + e.h) * ISO_X * 0.45;
-      const baseSz = clamp(minDim * 1.65, 7.4, 11.8);
-      const nameSz = Number(clamp(maxTextW / Math.max(5.2, room.name.length * 0.6), 7.0, baseSz).toFixed(1));
+      const baseSz = clamp(minDim * 1.65, 7.2, 11.6);
+      const nameSz = Number(clamp(maxTextW / Math.max(5.2, room.name.length * 0.6), 6.8, baseSz).toFixed(1));
       const codeSz = Number((nameSz * 0.72).toFixed(1));
 
       const hereTag = isHere
@@ -1009,12 +1835,11 @@ export function homeMinimap({
       floorLayer.append(rg);
     }
 
-    // Draw threshold strips across any wall segments opened for stairs
     for (const key of stairGapH) {
       const [gx, gy] = key.split(",").map(Number);
       floorLayer.append(
         poly(
-          [iso(gx, gy - WALL_T, 0.01), iso(gx + 1, gy - WALL_T, 0.01), iso(gx + 1, gy + WALL_T, 0.01), iso(gx, gy + WALL_T, 0.01)],
+          [cam.iso(gx, gy - WALL_T, 0.01), cam.iso(gx + 1, gy - WALL_T, 0.01), cam.iso(gx + 1, gy + WALL_T, 0.01), cam.iso(gx, gy + WALL_T, 0.01)],
           "var(--iso-floor)",
           { stroke: "none" },
         ),
@@ -1024,7 +1849,7 @@ export function homeMinimap({
       const [gx, gy] = key.split(",").map(Number);
       floorLayer.append(
         poly(
-          [iso(gx - WALL_T, gy, 0.01), iso(gx + WALL_T, gy, 0.01), iso(gx + WALL_T, gy + 1, 0.01), iso(gx - WALL_T, gy + 1, 0.01)],
+          [cam.iso(gx - WALL_T, gy, 0.01), cam.iso(gx + WALL_T, gy, 0.01), cam.iso(gx + WALL_T, gy + 1, 0.01), cam.iso(gx - WALL_T, gy + 1, 0.01)],
           "var(--iso-floor)",
           { stroke: "none" },
         ),
@@ -1040,7 +1865,7 @@ export function homeMinimap({
       const e = plan.get(room.id);
       const roomDoors = e.doors && e.doors.length ? e.doors : [{ side: e.door_side || "S", offset: e.door_offset || 0 }];
       for (const d of roomDoors) {
-        const dLen = doorWidthForWall(wallLength(e, d.side));
+        const dLen = doorSpanFor(d, wallLength(e, d.side));
         if (d.side === "N" || d.side === "S") {
           const gy = d.side === "N" ? e.y : e.y + e.h;
           const gx0 = e.x + d.offset;
@@ -1061,7 +1886,7 @@ export function homeMinimap({
             y0,
             y1,
             isExt,
-            depth: gx0 + dLen / 2 + (y0 + y1) / 2 + (d.side === "N" ? 0.38 : 0.05),
+            depth: cam.depth(gx0 + dLen / 2, (y0 + y1) / 2, 0.5),
           });
         } else {
           const gx = d.side === "W" ? e.x : e.x + e.w;
@@ -1083,7 +1908,7 @@ export function homeMinimap({
             y0: gy0,
             y1: gy0 + dLen,
             isExt,
-            depth: (x0 + x1) / 2 + gy0 + dLen / 2 + (d.side === "W" ? 0.38 : 0.05),
+            depth: cam.depth((x0 + x1) / 2, gy0 + dLen / 2, 0.5),
           });
         }
       }
@@ -1096,8 +1921,33 @@ export function homeMinimap({
     const extLight = "var(--iso-wall-ext-light)";
     const extDark = "var(--iso-wall-ext-dark)";
 
-    // Horizontal wall segments (full cutouts for both doors and stair openings)
+    // Dynamic cutaway wall height: exterior walls on the camera-facing front of a room smoothly lower
+    // so furniture/shelves on all 4 walls become clearly visible as you rotate through 360°.
+    const horizWallHeight = (nRoom, sRoom) => {
+      if (nRoom && !sRoom) {
+        const front = Math.max(0, cam.cosA);
+        return WALL_H - front * (WALL_H - WALL_CUT_H);
+      }
+      if (!nRoom && sRoom) {
+        const front = Math.max(0, -cam.cosA);
+        return WALL_H - front * (WALL_H - WALL_CUT_H);
+      }
+      return WALL_H * 0.78;
+    };
+    const vertWallHeight = (wRoom, eRoom) => {
+      if (wRoom && !eRoom) {
+        const front = Math.max(0, cam.sinA);
+        return WALL_H - front * (WALL_H - WALL_CUT_H);
+      }
+      if (!wRoom && eRoom) {
+        const front = Math.max(0, -cam.sinA);
+        return WALL_H - front * (WALL_H - WALL_CUT_H);
+      }
+      return WALL_H * 0.78;
+    };
+
     const unbrokenH = new Set();
+    const wallTopH = new Map();
     for (let gy = Math.max(0, gyMin); gy <= Math.min(GRID_H, gyMax); gy++) {
       for (let gx = Math.max(0, gxMin); gx < Math.min(GRID_W, gxMax); gx++) {
         const nRoom = cellAt(gx, gy - 1);
@@ -1109,17 +1959,22 @@ export function homeMinimap({
         const y0 = !nRoom ? gy : !sRoom ? gy - WALL_T : gy - WALL_T / 2;
         const y1 = !nRoom ? gy + WALL_T : !sRoom ? gy : gy + WALL_T / 2;
         const southCol = !sRoom ? extLight : inLight;
-        const eastOutside = !cellAt(gx + 1, gy - 1) && !cellAt(gx + 1, gy);
-        const eastCol = eastOutside ? extDark : inShade;
+        const northCol = !nRoom ? extLight : inLight;
+        const eastCol = !cellAt(gx + 1, gy - 1) && !cellAt(gx + 1, gy) ? extDark : inShade;
+        const westCol = !cellAt(gx - 1, gy - 1) && !cellAt(gx - 1, gy) ? extDark : inShade;
+        const wh = horizWallHeight(nRoom, sRoom);
+        wallTopH.set(key, wh);
         items3d.push({
-          depth: gx + 0.5 + (y0 + y1) / 2,
-          node: isoBox(gx, y0, 0, gx + 1, y1, WALL_H, { top: rimCol, south: southCol, east: eastCol, cls: "iso-wall" }),
+          depth: cam.depth(gx + 0.5, (y0 + y1) / 2, wh / 2),
+          node: isoBox(cam, gx, y0, 0, gx + 1, y1, wh, {
+            top: rimCol, south: southCol, north: northCol, east: eastCol, west: westCol, cls: "iso-wall",
+          }),
         });
       }
     }
 
-    // Vertical wall segments (full cutouts for both doors and stair openings)
     const unbrokenV = new Set();
+    const wallTopV = new Map();
     for (let gx = Math.max(0, gxMin); gx <= Math.min(GRID_W, gxMax); gx++) {
       for (let gy = Math.max(0, gyMin); gy < Math.min(GRID_H, gyMax); gy++) {
         const wRoom = cellAt(gx - 1, gy);
@@ -1131,12 +1986,16 @@ export function homeMinimap({
         const x0 = !wRoom ? gx : !eRoom ? gx - WALL_T : gx - WALL_T / 2;
         const x1 = !wRoom ? gx + WALL_T : !eRoom ? gx : gx + WALL_T / 2;
         const eastCol = !eRoom ? extDark : inShade;
-        const southOutside = !cellAt(gx - 1, gy + 1) && !cellAt(gx, gy + 1);
-        const southCol = southOutside ? extLight : inLight;
-        const trimTop = !wRoom && eRoom && !cellAt(gx, gy - 1) ? WALL_T : 0;
+        const westCol = !wRoom ? extDark : inShade;
+        const southCol = !cellAt(gx - 1, gy + 1) && !cellAt(gx, gy + 1) ? extLight : inLight;
+        const northCol = !cellAt(gx - 1, gy - 1) && !cellAt(gx, gy - 1) ? extLight : inLight;
+        const wh = vertWallHeight(wRoom, eRoom);
+        wallTopV.set(key, wh);
         items3d.push({
-          depth: (x0 + x1) / 2 + gy + 0.5 + trimTop * 0.2,
-          node: isoBox(x0, gy + trimTop, 0, x1, gy + 1, WALL_H, { top: rimCol, south: southCol, east: eastCol, cls: "iso-wall" }),
+          depth: cam.depth((x0 + x1) / 2, gy + 0.5, wh / 2),
+          node: isoBox(cam, x0, gy, 0, x1, gy + 1, wh, {
+            top: rimCol, south: southCol, north: northCol, east: eastCol, west: westCol, cls: "iso-wall",
+          }),
         });
       }
     }
@@ -1144,13 +2003,16 @@ export function homeMinimap({
     for (const d of doorSpecs) {
       items3d.push({
         depth: d.depth,
-        node: buildIsoDoor(d.orient, d.x0, d.y0, d.x1, d.y1, d.side, d.isExt),
+        node: buildIsoDoor(cam, d.orient, d.x0, d.y0, d.x1, d.y1, d.side, d.isExt),
       });
     }
 
-    // Windows on exterior unbroken walls (skipping doors and stair openings)
+    // Windows on tall unbroken exterior back walls
     const touchesStair = (gx, gy) =>
-      stairsList.some((st) => gx >= st.x - 1 && gx <= st.x + STAIRS_W && gy >= st.y - 1 && gy <= st.y + STAIRS_H);
+      stairsList.some((st) => {
+        const { w: sw, h: sh } = stairDims(st.rot || 0);
+        return gx >= st.x - 1 && gx <= st.x + sw && gy >= st.y - 1 && gy <= st.y + sh;
+      });
 
     for (const room of here) {
       const e = plan.get(room.id);
@@ -1168,11 +2030,10 @@ export function homeMinimap({
         }
         if (free.length >= 2) {
           const mid = free[Math.floor((free.length - 1) / 2)];
-          const yFace = side === "N" ? gy + WALL_T : gy;
-          items3d.push({
-            depth: mid + 1 + yFace + 0.04,
-            node: buildIsoWindow("H", mid + 0.15, yFace, mid + 1.85, yFace),
-          });
+          const wh = wallTopH.get(`${mid},${gy}`) ?? WALL_H;
+          const yFace = side === "N" ? gy + WALL_T + 0.02 : gy - WALL_T - 0.02;
+          const win = buildIsoWindow(cam, "H", mid + 0.15, yFace, mid + 1.85, yFace, wh);
+          if (win) items3d.push({ depth: cam.depth(mid + 1, yFace, 1.2), node: win });
         }
       }
       for (const side of ["E", ...(hasWallCab ? [] : ["W"])]) {
@@ -1186,108 +2047,55 @@ export function homeMinimap({
         }
         if (free.length >= 2) {
           const mid = free[Math.floor((free.length - 1) / 2)];
-          const xFace = side === "W" ? gx + WALL_T : gx;
-          items3d.push({
-            depth: xFace + mid + 1 + 0.04,
-            node: buildIsoWindow("V", xFace, mid + 0.15, xFace, mid + 1.85),
-          });
+          const wh = wallTopV.get(`${gx},${mid}`) ?? WALL_H;
+          const xFace = side === "W" ? gx + WALL_T + 0.02 : gx - WALL_T - 0.02;
+          const win = buildIsoWindow(cam, "V", xFace, mid + 0.15, xFace, mid + 1.85, wh);
+          if (win) items3d.push({ depth: cam.depth(xFace, mid + 1, 1.2), node: win });
         }
       }
     }
 
-    // Cabinets inside rooms (avoiding all doors on N/W walls and any stair footprint)
-    const cabBlockedByStairs = (rx, ry, rw, rh) =>
-      stairsList.some((st) => overlaps({ x: rx, y: ry, w: rw, h: rh }, { x: st.x, y: st.y, w: STAIRS_W, h: STAIRS_H }));
-    const rangeHitsDoor = (start, len, gyOrGx, isHoriz) => {
-      const i0 = Math.floor(start);
-      const i1 = Math.ceil(start + len);
-      for (let i = i0; i < i1; i++) {
-        const key = isHoriz ? `${i},${gyOrGx}` : `${gyOrGx},${i}`;
-        if ((isHoriz ? doorUnitsH : doorUnitsV).has(key) || (isHoriz ? stairGapH : stairGapV).has(key)) return true;
-      }
-      return false;
-    };
-
+    // Room interior items (Shelves, Tables, Sofas, Beds, Wardrobes, Cabinets, Lofts — including under-stairs shelves!)
     for (const room of here) {
       const cabs = childrenOf(room.id);
       if (!cabs.length) continue;
       const e = plan.get(room.id);
-      const cabColors = (isHere, baseTop, baseSouth, baseEast) =>
-        isHere
-          ? { top: "var(--accent)", south: "var(--accent)", east: "var(--iso-wall-ext-dark)" }
-          : { top: baseTop, south: baseSouth, east: baseEast };
+      const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList);
 
-      const lofts = cabs.filter((c) => c.position === "Loft").slice(0, Math.max(1, e.w - 2));
-      let nextLoftX = e.x + 0.55;
-      lofts.forEach((cab) => {
-        let cx = nextLoftX;
-        while (cx + 1.05 <= e.x + e.w - 0.35 && (rangeHitsDoor(cx, 1.05, e.y, true) || cabBlockedByStairs(cx, e.y, 1.05, 0.9))) {
-          cx += 0.5;
-        }
-        if (cx + 1.05 > e.x + e.w - 0.35) return;
-        nextLoftX = cx + 1.25;
-        const y0 = e.y + WALL_T + 0.02;
-        const y1 = y0 + 0.58;
+      for (const cab of cabs) {
+        const slot = interiorSlots.get(cab.id);
+        if (!slot) continue;
+        const margin = 0.12;
+        const padW = slot.x === 0 ? WALL_T + 0.05 : margin;
+        const padE = slot.x + slot.w === e.w ? WALL_T + 0.05 : margin;
+        const padN = slot.y === 0 ? WALL_T + 0.05 : margin;
+        const padS = slot.y + slot.h === e.h ? WALL_T + 0.05 : margin;
+        const x0 = e.x + slot.x + padW;
+        const x1 = Math.max(x0 + 0.45, e.x + slot.x + slot.w - padE);
+        const y0 = e.y + slot.y + padN;
+        const y1 = Math.max(y0 + 0.45, e.y + slot.y + slot.h - padS);
         const isHere = focus.cabinetId === cab.id;
-        const node = isoBox(cx, y0, 1.46, cx + 1.05, y1, 2.06, {
-          ...cabColors(isHere, "var(--iso-cab-top)", "var(--iso-cab-loft)", "var(--iso-cab-shade)"),
-          cls: "plan-cab loft" + (isHere ? " here" : ""),
-          rimStroke: true,
+        const worldRect = { x: e.x + slot.x, y: e.y + slot.y, w: slot.w, h: slot.h };
+        const isUnderStairs =
+          (cab.position || "Floor") === "Floor" &&
+          stairsList.some((st) => st.direction !== "down" && overlaps(worldRect, stairRect(st)));
+        const maxHCap = isUnderStairs ? 0.92 : null;
+        const midZ = cab.position === "Loft" ? 1.75 : cab.position === "Wall" ? 1.15 : isUnderStairs ? 0.42 : 0.55;
+        items3d.push({
+          depth: cam.depth((x0 + x1) / 2, (y0 + y1) / 2, midZ),
+          node: buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, slot.rot, isHere, shouldAllowClick, maxHCap),
         });
-        node.addEventListener("click", () => { location.href = `location.html?id=${cab.id}`; });
-        items3d.push({ depth: cx + 0.52 + y1, node });
-      });
-
-      const walls = cabs.filter((c) => c.position === "Wall").slice(0, Math.max(1, e.h - 2));
-      let nextWallY = e.y + 0.65;
-      walls.forEach((cab) => {
-        let cy = nextWallY;
-        while (cy + 1.0 <= e.y + e.h - 0.35 && (rangeHitsDoor(cy, 1.0, e.x, false) || cabBlockedByStairs(e.x, cy, 0.9, 1.0))) {
-          cy += 0.5;
-        }
-        if (cy + 1.0 > e.y + e.h - 0.35) return;
-        nextWallY = cy + 1.2;
-        const x0 = e.x + WALL_T + 0.02;
-        const x1 = x0 + 0.55;
-        const isHere = focus.cabinetId === cab.id;
-        const node = isoBox(x0, cy, 0.86, x1, cy + 1.0, 1.52, {
-          ...cabColors(isHere, "var(--iso-cab-top)", "var(--iso-cab-shade)", "var(--iso-cab-wall)"),
-          cls: "plan-cab wall" + (isHere ? " here" : ""),
-          rimStroke: true,
-        });
-        node.addEventListener("click", () => { location.href = `location.html?id=${cab.id}`; });
-        items3d.push({ depth: x1 + cy + 0.5, node });
-      });
-
-      const floorCabs = cabs.filter((c) => (c.position || "Floor") === "Floor").slice(0, Math.max(1, e.h - 2));
-      let nextFloorY = e.y + 0.55;
-      floorCabs.forEach((cab) => {
-        let cy = nextFloorY;
-        while (cy + 1.15 <= e.y + e.h - 0.35 && (rangeHitsDoor(cy, 1.15, e.x, false) || cabBlockedByStairs(e.x, cy, 1.1, 1.15))) {
-          cy += 0.5;
-        }
-        if (cy + 1.15 > e.y + e.h - 0.35) return;
-        nextFloorY = cy + 1.35;
-        const x0 = e.x + WALL_T + 0.04;
-        const x1 = x0 + 0.78;
-        const isHere = focus.cabinetId === cab.id;
-        const node = isoBox(x0, cy, 0, x1, cy + 1.12, 1.32, {
-          ...cabColors(isHere, "var(--iso-cab-floor-top)", "var(--iso-cab-floor-shade)", "var(--iso-cab-floor)"),
-          cls: "plan-cab floor" + (isHere ? " here" : ""),
-          rimStroke: true,
-        });
-        node.addEventListener("click", () => { location.href = `location.html?id=${cab.id}`; });
-        items3d.push({ depth: x1 + cy + 0.56, node });
-      });
+      }
     }
 
-    // 3D staircases (inset cleanly next to intact side/back walls, clickable to switch floors)
+    // 3D staircases (clickable to switch floors; rotatable 0°/90°/180°/270°)
     const stairOverlays = [];
     stairsList.forEach((st) => {
-      const hasWallWest = Array.from({ length: STAIRS_H }, (_, k) => unbrokenV.has(`${st.x},${st.y + k}`)).some(Boolean);
-      const hasWallEast = Array.from({ length: STAIRS_H }, (_, k) => unbrokenV.has(`${st.x + STAIRS_W},${st.y + k}`)).some(Boolean);
-      const hasWallNorth = Array.from({ length: STAIRS_W }, (_, k) => unbrokenH.has(`${st.x + k},${st.y}`)).some(Boolean);
-      const hasWallSouth = Array.from({ length: STAIRS_W }, (_, k) => unbrokenH.has(`${st.x + k},${st.y + STAIRS_H}`)).some(Boolean);
+      const { w: sw, h: sh } = stairDims(st.rot || 0);
+      const hasWallWest = Array.from({ length: sh }, (_, k) => unbrokenV.has(`${st.x},${st.y + k}`)).some(Boolean);
+      const hasWallEast = Array.from({ length: sh }, (_, k) => unbrokenV.has(`${st.x + sw},${st.y + k}`)).some(Boolean);
+      const hasWallNorth = Array.from({ length: sw }, (_, k) => unbrokenH.has(`${st.x + k},${st.y}`)).some(Boolean);
+      const hasWallSouth = Array.from({ length: sw }, (_, k) => unbrokenH.has(`${st.x + k},${st.y + sh}`)).some(Boolean);
 
       const insets = {
         west: hasWallWest ? WALL_T + 0.06 : 0.08,
@@ -1308,13 +2116,10 @@ export function homeMinimap({
         : `Stairs going ${st.direction} (${st.direction === "down" ? "no floor below yet" : "no floor above yet"}).`;
       const onActivate = () => activateStair(st, floorObj);
 
-      items3d.push({
-        depth: st.x + STAIRS_W / 2 + st.y + STAIRS_H / 2 + 0.08,
-        node: buildIsoStaircase(st, insets, ariaLabel, onActivate, defsLayer),
-      });
+      pushIsoStaircase(items3d, cam, st, insets, ariaLabel, onActivate, defsLayer);
 
-      const badgeZ = st.direction === "down" ? 0.18 : 1.05;
-      const [sx, sy] = iso(st.x + STAIRS_W / 2, st.y + STAIRS_H / 2, badgeZ);
+      const badgeZ = st.direction === "down" ? 0.18 : 1.15;
+      const [sx, sy] = cam.iso(st.x + sw / 2, st.y + sh / 2, badgeZ);
       stairOverlays.push({
         direction: st.direction,
         badgeText,
@@ -1328,30 +2133,42 @@ export function homeMinimap({
 
     items3d.sort((a, b) => a.depth - b.depth);
     const sceneLayer = svgEl("g", { class: "iso-scene" }, items3d.map((it) => it.node));
+    const pinLayer = svgEl("g", { class: "iso-pin-layer" });
 
-    const svg = svgEl(
-      "svg",
-      {
-        class: "plan-iso-svg",
-        viewBox: `${minX.toFixed(1)} ${minY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}`,
-      },
-      defsLayer,
-      groundLayer,
-      floorLayer,
-      sceneLayer,
-    );
+    let pinOverlayEl = null;
+    if (pinAnchor && activePin) {
+      const builtPin = buildIsoMapPin(cam, pinAnchor, activePin, shouldAllowClick);
+      pinLayer.append(builtPin.node);
+      const leftPct = clamp(((builtPin.tx - minX) / vbW) * 100, 14, 86);
+      const topPct = clamp(((builtPin.ty - 27 - minY) / vbH) * 100, 6, 86);
+      const calloutTag = activePin.href ? "a" : "div";
+      const calloutAttrs = {
+        class: "plan-pin-callout",
+        style: `left:${leftPct.toFixed(2)}%;top:${topPct.toFixed(2)}%;`,
+        href: activePin.href || null,
+      };
+      pinOverlayEl = h(
+        calloutTag,
+        calloutAttrs,
+        icon("pin", 15),
+        h("span", { class: "plan-pin-title" }, activePin.label),
+        activePin.subLabel ? h("span", { class: "plan-pin-sub" }, activePin.subLabel) : null,
+      );
+      if (activePin.href) {
+        pinOverlayEl.addEventListener("click", (ev) => {
+          if (!shouldAllowClick()) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        });
+      }
+    }
 
-    const planEl = h(
-      "div",
-      {
-        class: "plan plan-iso" + (zoomed ? " zoomed" : ""),
-        style: `aspect-ratio:${vbW.toFixed(1)} / ${vbH.toFixed(1)};`,
-      },
-      svg,
-    );
+    fill(svg, defsLayer, groundLayer, floorLayer, sceneLayer, pinLayer);
 
-    for (const so of stairOverlays) {
-      planEl.append(
+    fill(
+      stairLayer,
+      stairOverlays.map((so) =>
         h(
           "button",
           {
@@ -1364,11 +2181,212 @@ export function homeMinimap({
           },
           h("span", { class: "plan-stair-label" }, so.badgeText),
         ),
+      ),
+      pinOverlayEl,
+    );
+  }
+
+  function buildIsoPlan(here, stairsList, floorObj, angleReadoutEl) {
+    const isZoomed = zoomScale > MIN_ZOOM + 0.001;
+    const canZoom = maxZoom > MIN_ZOOM + 0.001;
+    const svg = svgEl("svg", { class: "plan-iso-svg" });
+    const stairLayer = h("div", { class: "plan-stair-layer" });
+    const planEl = h(
+      "div",
+      {
+        class: "plan plan-iso" + (isZoomed ? " zoomed" : "") + (!rotationLocked ? " rotatable" : ""),
+        style: isZoomed ? `width:${(zoomScale * 100).toFixed(2)}%;` : "width:100%;",
+      },
+      svg,
+      stairLayer,
+    );
+
+    populateIsoScene(planEl, svg, stairLayer, here, stairsList, floorObj);
+
+    const viewportEl = h(
+      "div",
+      {
+        class: "plan-iso-viewport" + (isZoomed ? " is-zoomed" : "") + (!rotationLocked ? " is-rotatable" : ""),
+        tabindex: canZoom ? "0" : null,
+        "aria-label": canZoom
+          ? `${floorObj.name} 3D map. Pinch or press plus and minus to zoom up to ${Math.round(maxZoom * 100)}%.`
+          : null,
+      },
+      planEl,
+    );
+
+    activePlanEl = planEl;
+    activeViewportEl = viewportEl;
+
+    //Bounded two-finger pinch-to-zoom + trackpad pinch + keyboard shortcuts + mouse drag-pan
+    if (canZoom) {
+      let pinchStartDist = 0;
+      let pinchStartScale = MIN_ZOOM;
+
+      const touchDist = (t0, t1) => Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const touchMid = (t0, t1) => {
+        const rect = viewportEl.getBoundingClientRect();
+        return {
+          x: (t0.clientX + t1.clientX) / 2 - rect.left,
+          y: (t0.clientY + t1.clientY) / 2 - rect.top,
+        };
+      };
+
+      viewportEl.addEventListener(
+        "touchstart",
+        (ev) => {
+          if (ev.touches.length >= 2) {
+            ev.preventDefault();
+            isPinching = true;
+            pinchStartDist = Math.max(12, touchDist(ev.touches[0], ev.touches[1]));
+            pinchStartScale = zoomScale;
+          }
+        },
+        { passive: false },
       );
+
+      viewportEl.addEventListener(
+        "touchmove",
+        (ev) => {
+          if (ev.touches.length >= 2 && isPinching) {
+            ev.preventDefault();
+            const curDist = Math.max(12, touchDist(ev.touches[0], ev.touches[1]));
+            const mid = touchMid(ev.touches[0], ev.touches[1]);
+            applyZoomInPlace(pinchStartScale * (curDist / pinchStartDist), mid);
+          }
+        },
+        { passive: false },
+      );
+
+      const finishPinch = (ev) => {
+        if (isPinching && (!ev.touches || ev.touches.length < 2)) {
+          isPinching = false;
+          suppressClickUntil = Date.now() + 280;
+        }
+      };
+      viewportEl.addEventListener("touchend", finishPinch);
+      viewportEl.addEventListener("touchcancel", finishPinch);
+
+      // Prevent iOS Safari whole-page gesture zoom when pinching inside the map viewport
+      viewportEl.addEventListener("gesturestart", (ev) => ev.preventDefault(), { passive: false });
+      viewportEl.addEventListener("gesturechange", (ev) => ev.preventDefault(), { passive: false });
+
+      // Trackpad pinch (ctrlKey / metaKey wheel)
+      viewportEl.addEventListener(
+        "wheel",
+        (ev) => {
+          if (!ev.ctrlKey && !ev.metaKey) return;
+          ev.preventDefault();
+          const rect = viewportEl.getBoundingClientRect();
+          const factor = Math.exp(-ev.deltaY * 0.006);
+          applyZoomInPlace(zoomScale * factor, {
+            x: ev.clientX - rect.left,
+            y: ev.clientY - rect.top,
+          });
+        },
+        { passive: false },
+      );
+
+      // Keyboard zoom twins (+, -, 0) when viewport is focused
+      viewportEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "+" || ev.key === "=") {
+          ev.preventDefault();
+          applyZoomInPlace(zoomScale + ZOOM_STEP);
+        } else if (ev.key === "-" || ev.key === "_") {
+          ev.preventDefault();
+          applyZoomInPlace(zoomScale - ZOOM_STEP);
+        } else if (ev.key === "0") {
+          ev.preventDefault();
+          applyZoomInPlace(MIN_ZOOM);
+        }
+      });
+
+      // Desktop mouse drag-to-pan when zoomed in and rotation is locked
+      if (rotationLocked) {
+        viewportEl.addEventListener("pointerdown", (downEv) => {
+          if (downEv.pointerType !== "mouse" || downEv.button !== 0 || zoomScale <= MIN_ZOOM + 0.001) return;
+          const startX = downEv.clientX;
+          const startY = downEv.clientY;
+          const startSL = viewportEl.scrollLeft;
+          const startST = viewportEl.scrollTop;
+          let panned = false;
+
+          const onPanMove = (ev) => {
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!panned && Math.hypot(dx, dy) < 4) return;
+            panned = true;
+            viewportEl.scrollLeft = Math.max(0, startSL - dx);
+            viewportEl.scrollTop = Math.max(0, startST - dy);
+          };
+          const onPanUp = () => {
+            window.removeEventListener("pointermove", onPanMove);
+            window.removeEventListener("pointerup", onPanUp);
+            window.removeEventListener("pointercancel", onPanUp);
+            if (panned) suppressClickUntil = Date.now() + 220;
+          };
+          window.addEventListener("pointermove", onPanMove);
+          window.addEventListener("pointerup", onPanUp);
+          window.addEventListener("pointercancel", onPanUp);
+        });
+      }
     }
 
-    const viewportEl = h("div", { class: "plan-iso-viewport" + (zoomed ? " is-zoomed" : "") }, planEl);
-    if (zoomed) {
+    // Smooth 360° pointer-drag rotation when Unlocked (updates scene in place; yields cleanly to 2-finger pinch)
+    if (!rotationLocked) {
+      planEl.addEventListener("pointerdown", (downEv) => {
+        if (isPinching || (downEv.button !== undefined && downEv.button !== 0)) return;
+        const pointerId = downEv.pointerId;
+        const startX = downEv.clientX;
+        const startYaw = yawDeg;
+        let moved = false;
+        let rafPending = false;
+        const widthPx = Math.max(180, planEl.getBoundingClientRect?.()?.width || 320);
+
+        const cleanupRotate = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+        };
+
+        const onMove = (ev) => {
+          if (isPinching) {
+            cleanupRotate();
+            return;
+          }
+          if (ev.pointerId !== pointerId) return;
+          const dx = ev.clientX - startX;
+          if (!moved && Math.abs(dx) < 5) return;
+          moved = true;
+          yawDeg = normalizeYaw(startYaw - (dx / widthPx) * 200);
+          if (angleReadoutEl) angleReadoutEl.textContent = `${Math.round(yawDeg)}°`;
+          if (!rafPending) {
+            rafPending = true;
+            const redraw = () => {
+              rafPending = false;
+              populateIsoScene(planEl, svg, stairLayer, here, stairsList, floorObj);
+            };
+            if (window.requestAnimationFrame) window.requestAnimationFrame(redraw);
+            else redraw();
+          }
+        };
+
+        const onUp = (ev) => {
+          if (ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+          cleanupRotate();
+          if (moved && !isPinching) {
+            suppressClickUntil = Date.now() + 260;
+            persistYaw(yawDeg);
+          }
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+    }
+
+    if (isZoomed) {
       window.requestAnimationFrame?.(() => {
         viewportEl.scrollLeft = Math.max(0, (viewportEl.scrollWidth - viewportEl.clientWidth) / 2);
         viewportEl.scrollTop = Math.max(0, (viewportEl.scrollHeight - viewportEl.clientHeight) / 2);
@@ -1377,20 +2395,30 @@ export function homeMinimap({
     return viewportEl;
   }
 
+  function stepRotation(deltaDeg) {
+    yawDeg = normalizeYaw(yawDeg + deltaDeg);
+    persistYaw(yawDeg);
+    paint();
+  }
+
   function paint() {
     const here = roomsOnFloor(currentFloorId);
     const floor = floors.find((f) => f.id === currentFloorId) || floors[0];
     const stairsList = stairs.get(currentFloorId) || [];
+    const hasMap = here.length > 0 || stairsList.length > 0;
+    const targetFid = pinnedFloorId();
+    const pinnedFloorObj = targetFid !== null ? floors.find((f) => f.id === targetFid) : null;
 
     const floorTabs = h(
       "div",
       { class: "pills plan-floors", role: "group", "aria-label": "Floors" },
-      [...floors].reverse().map((f) =>
-        h(
+      [...floors].reverse().map((f) => {
+        const hasPinHere = Boolean(activePin && targetFid !== null && f.id === targetFid && floors.length > 1);
+        return h(
           "button",
           {
             type: "button",
-            class: "pill pill-compact",
+            class: "pill pill-compact" + (hasPinHere ? " has-pin" : ""),
             "aria-pressed": String(f.id === currentFloorId),
             onclick: () => {
               currentFloorId = f.id;
@@ -1398,25 +2426,133 @@ export function homeMinimap({
               paint();
             },
           },
+          hasPinHere ? icon("pin", 15) : null,
           f.name,
-        ),
-      ),
+        );
+      }),
     );
 
-    const zoomBtn =
-      here.length || stairsList.length
+    const pinJumpBar =
+      activePin && pinnedFloorObj && currentFloorId !== pinnedFloorObj.id
         ? h(
             "button",
             {
               type: "button",
-              class: "btn small minimap-zoom-btn",
-              "aria-pressed": String(zoomed),
+              class: "btn small minimap-pin-jump",
               onclick: () => {
-                zoomed = !zoomed;
+                currentFloorId = pinnedFloorObj.id;
+                stairStatusText = null;
                 paint();
               },
             },
-            zoomed ? "Fit" : "Zoom +",
+            icon("pin", 18),
+            `${activePin.label} is pinned on ${pinnedFloorObj.name} — tap to view`,
+          )
+        : null;
+
+    const lockBtn = hasMap
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "btn small btn-icon minimap-lock-btn",
+            "aria-pressed": String(!rotationLocked),
+            "aria-label": rotationLocked
+              ? "Map angle is locked. Tap to unlock and rotate the 3D map"
+              : "Map rotation is unlocked. Tap to lock the 3D map angle",
+            onclick: () => {
+              rotationLocked = !rotationLocked;
+              if (rotationLocked) persistYaw(yawDeg);
+              paint();
+            },
+          },
+          icon(rotationLocked ? "lock" : "unlock", 20),
+        )
+      : null;
+
+    const canZoom = hasMap && maxZoom > MIN_ZOOM + 0.001;
+    if (canZoom) {
+      zoomOutBtn = h(
+        "button",
+        {
+          type: "button",
+          class: "btn small btn-icon minimap-zoom-btn",
+          "aria-label": "Zoom out on map",
+          onclick: () => applyZoomInPlace(zoomScale - ZOOM_STEP),
+        },
+        icon("minus", 18),
+      );
+      zoomResetBtn = h(
+        "button",
+        {
+          type: "button",
+          class: "btn small minimap-zoom-reset",
+          onclick: () => applyZoomInPlace(MIN_ZOOM),
+        },
+        `${Math.round(zoomScale * 100)}%`,
+      );
+      zoomInBtn = h(
+        "button",
+        {
+          type: "button",
+          class: "btn small btn-icon minimap-zoom-btn",
+          "aria-label": "Zoom in on map",
+          onclick: () => applyZoomInPlace(zoomScale + ZOOM_STEP),
+        },
+        icon("plus", 18),
+      );
+    } else {
+      zoomOutBtn = null;
+      zoomResetBtn = null;
+      zoomInBtn = null;
+    }
+    const zoomControls = canZoom
+      ? h("div", { class: "minimap-zoom-group", role: "group", "aria-label": "Map zoom" }, zoomOutBtn, zoomResetBtn, zoomInBtn)
+      : null;
+
+    const angleReadout = h("span", { class: "minimap-angle-readout", "aria-live": "polite" }, `${Math.round(yawDeg)}°`);
+
+    const rotateBar =
+      hasMap && !rotationLocked
+        ? h(
+            "div",
+            { class: "minimap-rotate-bar", role: "group", "aria-label": "Rotate 3D map" },
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn small",
+                onclick: () => stepRotation(-45),
+              },
+              icon("rotateLeft", 18),
+              "Rotate left",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn small",
+                onclick: () => stepRotation(45),
+              },
+              icon("rotateRight", 18),
+              "Rotate right",
+            ),
+            Math.round(yawDeg) !== DEFAULT_YAW_DEG
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn small",
+                    onclick: () => {
+                      yawDeg = DEFAULT_YAW_DEG;
+                      persistYaw(yawDeg);
+                      paint();
+                    },
+                  },
+                  "Reset angle",
+                )
+              : null,
+            h("span", { class: "minimap-rotate-hint" }, "Drag map to spin · ", angleReadout),
           )
         : null;
 
@@ -1429,13 +2565,16 @@ export function homeMinimap({
         h(
           "div",
           { class: "minimap-actions" },
-          zoomBtn,
-          allowArrange ? button("Edit map", { href: "map.html", small: true, iconName: "edit" }) : null,
+          lockBtn,
+          zoomControls,
+          allowArrange ? button("Edit map", { href: "map.html", small: true, iconName: "edit", iconOnly: true }) : null,
         ),
       ),
+      rotateBar,
+      pinJumpBar,
       stairStatusText ? h("div", { class: "minimap-stair-note", role: "status" }, stairStatusText) : null,
-      here.length || stairsList.length
-        ? buildIsoPlan(here, stairsList, floor)
+      hasMap
+        ? buildIsoPlan(here, stairsList, floor, angleReadout)
         : h(
             "div",
             { class: "empty-state minimap-empty" },
@@ -1443,7 +2582,19 @@ export function homeMinimap({
             allowArrange ? button("Place rooms on map", { href: "map.html", primary: true, small: true, iconName: "edit" }) : null,
           ),
     );
+    syncZoomToolbarDom();
   }
+
+  // Allow live retargeting of the map pin without recreating the minimap card
+  root.setPin = ({ activeLocationId: nextLocId = null, pin: nextPin = undefined } = {}) => {
+    const next = resolvePinState(nextLocId, nextPin);
+    focus = next.foc;
+    activePin = next.resolvedPin;
+    const nextFid = pinnedFloorId();
+    if (nextFid !== null) currentFloorId = nextFid;
+    stairStatusText = null;
+    paint();
+  };
 
   paint();
   return root;

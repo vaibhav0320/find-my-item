@@ -6,7 +6,7 @@ from sqlmodel import Session, func, select
 from ..database import get_session
 from ..models import Floor
 from ..schemas import FloorCreate, FloorOut, FloorStair, FloorUpdate
-from ..services.floors import STAIRS_H, STAIRS_W, default_floor, rects_overlap, rooms_on_floor
+from ..services.floors import GRID_H, GRID_W, default_floor, rects_overlap, rooms_on_floor, stair_dims
 
 router = APIRouter(prefix="/api/floors", tags=["floors"])
 
@@ -21,6 +21,7 @@ def parse_floor_stairs(floor: Floor) -> list[FloorStair]:
                         x=int(s["x"]),
                         y=int(s["y"]),
                         direction="down" if s.get("direction") == "down" else "up",
+                        rot=int(s["rot"]) if s.get("rot") in (0, 90, 180, 270) else 0,
                     )
                     for s in raw
                 ]
@@ -75,7 +76,10 @@ def update_floor(floor_id: int, body: FloorUpdate, session: Session = Depends(ge
         raw_stairs = body.stairs or []
         placed_rects: list[tuple[int, int, int, int]] = []
         for s in raw_stairs:
-            rect = (s.x, s.y, STAIRS_W, STAIRS_H)
+            sw, sh = stair_dims(s.rot)
+            if s.x + sw > GRID_W or s.y + sh > GRID_H:
+                raise HTTPException(422, "Those stairs do not fit on the floor plan.")
+            rect = (s.x, s.y, sw, sh)
             if any(rects_overlap(rect, other) for other in placed_rects):
                 raise HTTPException(422, "Two staircases overlap on this floor.")
             placed_rects.append(rect)

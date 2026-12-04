@@ -1,11 +1,14 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
-from .config import settings
+from .config import FRONTEND_DIR, settings
 from .database import init_db
-from .routers import backup, floors, items, links, locations, photos, search
+from .routers import auth, backup, floors, items, links, locations, photos, search
+from .routers import settings as app_settings
+from .services.auth import require_auth
 
 
 @asynccontextmanager
@@ -14,29 +17,46 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Find My Item API", version="0.1.0", lifespan=lifespan)
+def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
+    application = FastAPI(title="Find My Item API", version="0.1.0", lifespan=lifespan)
 
-origins = (
-    ["*"]
-    if settings.cors_origins.strip() == "*"
-    else [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
-)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    wildcard_cors = settings.cors_origins.strip() == "*"
+    origins = (
+        []
+        if wildcard_cors
+        else [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_origin_regex=r"https?://.*" if wildcard_cors else None,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-app.include_router(locations.router)
-app.include_router(floors.router)
-app.include_router(items.router)
-app.include_router(photos.router)
-app.include_router(search.router)
-app.include_router(links.router)
-app.include_router(backup.router)
+    protected = [Depends(require_auth)]
+    application.include_router(auth.router)
+    application.include_router(app_settings.router, dependencies=protected)
+    application.include_router(locations.router, dependencies=protected)
+    application.include_router(floors.router, dependencies=protected)
+    application.include_router(items.router, dependencies=protected)
+    application.include_router(photos.router, dependencies=protected)
+    application.include_router(search.router, dependencies=protected)
+    application.include_router(backup.router, dependencies=protected)
+    application.include_router(links.router)
+
+    @application.get("/api/health", tags=["meta"])
+    def health():
+        return {"status": "ok"}
+
+    use_static = settings.serve_frontend if serve_frontend is None else serve_frontend
+    if use_static and FRONTEND_DIR.is_dir():
+        application.mount(
+            "/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend"
+        )
+
+    return application
 
 
-@app.get("/api/health", tags=["meta"])
-def health():
-    return {"status": "ok"}
+app = create_app()

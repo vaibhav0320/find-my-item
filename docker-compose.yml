@@ -1,0 +1,20 @@
+services:
+  find-my-item:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      # Set your household password here (required on cloud / public internet):
+      FMI_AUTH_PASSWORD: "${FMI_AUTH_PASSWORD:-}"
+      # "always" = safe default for cloud VPS / Docker PaaS.
+      # Change to "home_bypass" ONLY if running on your home network with host networking or direct LAN routing.
+      FMI_AUTH_MODE: "${FMI_AUTH_MODE:-always}"
+      # Optional: static public IP of your home Wi-Fi to skip the password when hosted in the cloud:
+      FMI_HOME_IPS: "${FMI_HOME_IPS:-}"
+      FMI_SERVE_FRONTEND: "1"
+    volumes:
+      - fmi_data:/data
+    restart: unless-stopped
+
+volumes:
+  fmi_data:

@@ -37,8 +37,10 @@ def search(q: str = "", session: Session = Depends(get_session)):
 
     path_cache: dict[int, str] = {}
 
-    def path_text(location_id: int) -> str:
+    def path_text(location_id: int | None) -> str:
         """Lower-case names + codes of a place and everything above it."""
+        if location_id is None:
+            return "adhoc unassigned"
         if location_id not in path_cache:
             parts, seen, cur = [], set(), by_id.get(location_id)
             while cur is not None and cur.id not in seen:
