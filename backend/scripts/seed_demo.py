@@ -1,14 +1,23 @@
 """Fill a running API with demo rooms, cabinets and items.
 
-    .venv/bin/python backend/scripts/seed_demo.py [http://localhost:8000]
+    SEED_EMAIL=demo@example.com SEED_PASSWORD='...' .venv/bin/python backend/scripts/seed_demo.py [http://localhost:8000]
+
+The account must already exist (create it with backend/scripts/manage_users.py create ...).
 """
 
+import os
 import sys
 
 import httpx
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
 client = httpx.Client(base_url=BASE, timeout=10)
+EMAIL = os.environ.get("SEED_EMAIL", "")
+PASSWORD = os.environ.get("SEED_PASSWORD", "")
+if not EMAIL or not PASSWORD:
+    sys.exit("Set SEED_EMAIL and SEED_PASSWORD to an existing account.")
+login = client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD, "remember": False})
+login.raise_for_status()
 
 
 def loc(name, parent=None, **extra):

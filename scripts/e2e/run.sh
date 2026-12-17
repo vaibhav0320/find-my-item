@@ -73,12 +73,18 @@ else
 fi
 
 # `exec` makes the background PID the server itself, so cleanup really stops it.
+# Accounts: the browser tests sign in as this demo account and also sign up new ones. Codes go to a file, not email.
+export E2E_EMAIL="demo@example.com" E2E_PASSWORD="tulsi-garden-1" E2E_MAIL_FILE="$TMP/outbox.jsonl"
+export FMI_DATABASE_URL="sqlite:///$TMP/e2e.db" FMI_MEDIA_DIR="$TMP/media"
+export FMI_MAIL_BACKEND=file FMI_MAIL_FILE="$E2E_MAIL_FILE" FMI_MIN_FREE_DISK_MB=0
+(cd "$ROOT/backend" && "$PY" scripts/manage_users.py create "$E2E_EMAIL" "$E2E_PASSWORD" >/dev/null)
+
 (cd "$ROOT/backend" && FMI_HTTPS=$([ "$MODE" = https ] && echo 1 || echo 0) \
   FMI_PUBLIC_API_URL="$SCHEME://$HOST:$API_PORT" FMI_PUBLIC_FRONTEND_URL="$SCHEME://$HOST:$WEB_PORT" \
   FMI_DATABASE_URL="sqlite:///$TMP/e2e.db" FMI_MEDIA_DIR="$TMP/media" \
   exec "$PY" -m uvicorn app.main:app --host 0.0.0.0 --port "$API_PORT" ${BACK_TLS[@]+"${BACK_TLS[@]}"} >"$TMP/backend.log" 2>&1) &
 BACK_PID=$!
-(FMI_HTTPS=$([ "$MODE" = https ] && echo 1 || echo 0) exec "$PY" "$ROOT/scripts/serve_frontend.py" --port "$WEB_PORT" --setup-port "$SETUP_PORT" ${FRONT_ARGS[@]+"${FRONT_ARGS[@]}"} >"$TMP/frontend.log" 2>&1) &
+(FMI_HTTPS=$([ "$MODE" = https ] && echo 1 || echo 0) exec "$PY" "$ROOT/scripts/serve_frontend.py" --port "$WEB_PORT" --setup-port "$SETUP_PORT" --api-port "$API_PORT" ${FRONT_ARGS[@]+"${FRONT_ARGS[@]}"} >"$TMP/frontend.log" 2>&1) &
 FRONT_PID=$!
 
 for _ in $(seq 1 40); do
@@ -87,7 +93,7 @@ for _ in $(seq 1 40); do
 done
 "${CURL[@]}" "$SCHEME://localhost:$API_PORT/api/health" >/dev/null || { echo "Backend did not start:"; cat "$TMP/backend.log"; exit 1; }
 
-env ${SEED_ENV[@]+"${SEED_ENV[@]}"} "$PY" "$ROOT/backend/scripts/seed_demo.py" "$SCHEME://localhost:$API_PORT" >/dev/null
+env ${SEED_ENV[@]+"${SEED_ENV[@]}"} SEED_EMAIL="$E2E_EMAIL" SEED_PASSWORD="$E2E_PASSWORD" "$PY" "$ROOT/backend/scripts/seed_demo.py" "$SCHEME://localhost:$API_PORT" >/dev/null
 
 mkdir -p "$E2E/screenshots"
 export E2E_PHOTO="$TMP/photo.jpg" E2E_SHOTS="$E2E/screenshots" E2E_HOST="$HOST"

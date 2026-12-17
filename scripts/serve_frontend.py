@@ -21,6 +21,7 @@ from threading import Thread
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 from app.config import CERT_DIR, settings  # noqa: E402  (one source of truth with the API: backend/.env + FMI_* vars)
+from app.security import HSTS, SECURITY_HEADERS, csp_for_page  # noqa: E402  (same headers as the API)
 
 FRONTEND = ROOT / "frontend"
 HOST_OK = re.compile(r"^[A-Za-z0-9.\-]+$|^\[[0-9A-Fa-f:.]+\]$")
@@ -100,6 +101,14 @@ class _SetupHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; "
+            "form-action 'none'; frame-ancestors 'none'",
+        )
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -125,11 +134,38 @@ class _SetupHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[setup] " + fmt % args + "\n")
 
 
+API_PORT = 8000  # where the pages' API lives; `--api-port` changes it (the browser tests use spare ports)
+
+
 class _StaticHandler(SimpleHTTPRequestHandler):
-    """Always revalidate static HTML/CSS/JS so edits show up on a normal browser refresh."""
+    """Always revalidate static HTML/CSS/JS so edits show up on a normal browser refresh.
+
+    Every response also carries the security headers (CSP, nosniff, frame-ancestors ...). The policy lets
+    pages call the API on port 8000 (`--api-port`) of the same host name they were opened with.
+    """
+
+    def _api_origin(self) -> str:
+        raw = self.headers.get("Host") or ""
+        host = raw[: raw.find("]") + 1] if raw.startswith("[") else raw.split(":")[0]
+        if not host or not HOST_OK.match(host):
+            host = "localhost"
+        scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+        origins = [f"{scheme}://{host}:{API_PORT}"]
+        configured = settings.public_api_url.rstrip("/")
+        if configured and configured not in origins:
+            origins.append(configured)  # e.g. https://home.example.com:8000 when a real domain is set
+        return " ".join(origins)
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-cache")
+        tls = isinstance(self.connection, ssl.SSLSocket)
+        for name, value in SECURITY_HEADERS.items():
+            if name == "cross-origin-opener-policy" and not tls:
+                continue  # browsers ignore it (and log an error) on a plain-http LAN address
+            self.send_header(name, value)
+        self.send_header("Content-Security-Policy", csp_for_page(self._api_origin()))
+        if isinstance(self.connection, ssl.SSLSocket):
+            self.send_header("Strict-Transport-Security", HSTS)
         super().end_headers()
 
 
@@ -152,6 +188,7 @@ def make_setup_server(port: int, ca_file: Path, secure_port: int, bind: str = "0
 
 
 def main() -> int:
+    global API_PORT
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--bind", default="0.0.0.0")
@@ -160,7 +197,9 @@ def main() -> int:
     parser.add_argument("--key", type=Path, default=settings.tls_key)
     parser.add_argument("--ca", type=Path, default=CERT_DIR / "rootCA.pem", help="CA file offered on the setup page")
     parser.add_argument("--setup-port", type=int, default=8081)
+    parser.add_argument("--api-port", type=int, default=API_PORT, help="port of the API the pages may call")
     args = parser.parse_args()
+    API_PORT = args.api_port
 
     if args.https and not (args.cert.exists() and args.key.exists()):
         print(f"No certificate found at {args.cert}. Run scripts/make_cert.sh first.", file=sys.stderr)

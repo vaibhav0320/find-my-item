@@ -11,12 +11,8 @@ MEDIA_DIR = BASE_DIR / "media"
 FRONTEND_DIR = BASE_DIR.parent / "frontend"
 CERT_DIR = BASE_DIR.parent / "certs"  # local HTTPS certificates (scripts/make_cert.sh)
 
-DEFAULT_TRUSTED_NETWORKS = (
-    "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,"
-    "169.254.0.0/16,::1/128,fc00::/7,fe80::/10"
-)
 DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,::1/128"
-AuthMode = Literal["home_bypass", "always"]
+MailBackend = Literal["smtp", "console", "file"]
 
 
 def detect_lan_ip() -> str:
@@ -42,8 +38,12 @@ class Settings(BaseSettings):
     )
 
     database_url: str = f"sqlite:///{DATA_DIR / 'app.db'}"
-    # "*" is fine on a trusted home network; use a comma separated list otherwise.
-    cors_origins: str = "*"
+    # Browsers allowed to call the API from ANOTHER origin (comma separated, e.g. https://app.example.com).
+    # Empty = sensible default: nothing in single-port mode, and localhost / home-network pages in the
+    # two-server home setup. "*" is never honoured (cookies + wildcard would let any website read your data).
+    cors_origins: str = ""
+    # Optional: only answer requests addressed to these Host names (comma separated).
+    allowed_hosts: str = ""
     # Where uploaded photos are stored (originals are resized; thumbnails sit next to them).
     media_dir: Path = MEDIA_DIR
     # HTTPS (needed for the phone camera). The run scripts read the same settings, so one switch does it all.
@@ -59,24 +59,44 @@ class Settings(BaseSettings):
     public_frontend_url: str = ""
     # Single-port mode (Docker / cloud PaaS): FastAPI also serves `frontend/` on the same port.
     serve_frontend: bool = False
-    # Authentication:
-    # - "home_bypass" (default for a home laptop/Pi): no password on home Wi-Fi (`trusted_networks`),
-    #   password required from the public internet.
-    # - "always" (for cloud / Docker service providers where 10.x / 172.x are provider networks):
-    #   password required everywhere except explicit `home_ips`.
-    auth_mode: AuthMode = "home_bypass"
-    auth_always: bool = False  # convenience flag (`FMI_AUTH_ALWAYS=1` -> `auth_mode="always"`)
-    auth_password: str = ""  # optional shared household password (overrides UI-saved password when set)
-    secret_key: str = ""  # session signing key; auto-generated & saved in SQLite if left blank
+    # Interactive API docs (/docs). Off by default: they load scripts from a CDN and list every route.
+    enable_docs: bool = False
+
+    # ---------- accounts & sessions ----------
+    secret_key: str = ""  # session signing key; auto-generated & saved in the database if left blank
     session_days: int = 30  # how long "Keep me signed in on this device" lasts
-    trusted_networks: str = DEFAULT_TRUSTED_NETWORKS
-    home_ips: str = ""  # optional public static home IP / VPN CIDRs trusted even in `always` mode
-    trusted_proxies: str = DEFAULT_TRUSTED_PROXIES
+    trusted_proxies: str = DEFAULT_TRUSTED_PROXIES  # proxies allowed to set X-Forwarded-For
+    max_users: int = 500  # sign-ups close when this many accounts exist
+    max_pending_signups: int = 2000  # unverified sign-ups kept at once (expired ones are purged)
+    signups_per_ip_per_hour: int = 5
+    code_minutes: int = 15  # how long an emailed code works
+
+    # ---------- email ----------
+    # "smtp" sends real mail. "console" prints the code in the server log (development only).
+    # "file" appends each message to `mail_file` as JSON lines (used by the browser tests).
+    mail_backend: MailBackend = "console"
+    mail_file: Path = DATA_DIR / "outbox.jsonl"
+    mail_from: str = "Find My Item <no-reply@localhost>"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_tls: Literal["starttls", "ssl", "none"] = "starttls"
+
+    # ---------- limits (stop one account from filling the disk) ----------
+    user_quota_mb: int = 200  # photos per account (originals + thumbnails)
+    max_upload_mb: int = 8  # one photo
+    max_image_megapixels: int = 40  # refuse "decompression bomb" pictures
+    max_photos_per_item: int = 10
+    max_items_per_user: int = 5000
+    max_places_per_user: int = 1000
+    max_homes_per_user: int = 5
+    uploads_per_minute: int = 30  # per account
+    min_free_disk_mb: int = 500  # refuse uploads when the server disk is nearly full
+    max_json_kb: int = 1024  # biggest non-upload request body
 
     @model_validator(mode="after")
     def _default_public_urls(self):
-        if self.auth_always:
-            self.auth_mode = "always"
         scheme = "https" if self.https else "http"
         if not self.public_api_url:
             self.public_api_url = f"{scheme}://{_LAN_IP}:8000"

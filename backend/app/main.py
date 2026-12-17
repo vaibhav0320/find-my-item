@@ -3,12 +3,20 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import FRONTEND_DIR, settings
 from .database import init_db
 from .routers import auth, backup, floors, homes, items, links, locations, photos, search
 from .routers import settings as app_settings
-from .services.auth import require_auth
+from .security import (
+    BodyLimitMiddleware,
+    OriginCheckMiddleware,
+    SecurityHeadersMiddleware,
+    cors_settings,
+)
+from .services.auth import current_user
+from .services.ratelimit import configure_upload_limit
 
 
 @asynccontextmanager
@@ -18,25 +26,37 @@ async def lifespan(_: FastAPI):
 
 
 def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
-    application = FastAPI(title="Find My Item API", version="0.1.0", lifespan=lifespan)
-
-    wildcard_cors = settings.cors_origins.strip() == "*"
-    origins = (
-        []
-        if wildcard_cors
-        else [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    docs = "/docs" if settings.enable_docs else None
+    application = FastAPI(
+        title="Find My Item API",
+        version="0.2.0",
+        lifespan=lifespan,
+        docs_url=docs,
+        redoc_url=None,
+        openapi_url="/openapi.json" if settings.enable_docs else None,
     )
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=origins,
-        allow_origin_regex=r"https?://.*" if wildcard_cors else None,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    configure_upload_limit(settings.uploads_per_minute)
 
-    protected = [Depends(require_auth)]
-    application.include_router(auth.router)
+    # Added last = runs first. Order: headers -> host check -> body size -> cross-site check -> CORS.
+    origins, origin_regex = cors_settings()
+    if origins or origin_regex:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_origin_regex=origin_regex,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+    application.add_middleware(OriginCheckMiddleware)
+    application.add_middleware(BodyLimitMiddleware)
+    hosts = [h.strip() for h in settings.allowed_hosts.split(",") if h.strip()]
+    if hosts:
+        application.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    application.add_middleware(SecurityHeadersMiddleware)
+
+    protected = [Depends(current_user)]
+    application.include_router(auth.router)  # sign-up / sign-in routes manage their own access
     application.include_router(app_settings.router, dependencies=protected)
     application.include_router(homes.router, dependencies=protected)
     application.include_router(locations.router, dependencies=protected)

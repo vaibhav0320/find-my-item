@@ -1,8 +1,9 @@
-import { api } from "./api.js?v=15";
-import { looksLikeCode } from "./scanner.js?v=15";
+import { api } from "./api.js?v=16";
+import { emailField, linkRow, textLink } from "./authkit.js?v=16";
+import { looksLikeCode } from "./scanner.js?v=16";
 import {
   button, errorBox, fill, h, icon, mountShell, params, passwordField, showError, submitWith,
-} from "./ui.js?v=15";
+} from "./ui.js?v=16";
 
 const { main } = mountShell({ title: "Sign in", hideTabs: true });
 
@@ -14,7 +15,7 @@ function safeNextPage() {
     raw.startsWith("/") ||
     raw.includes("://") ||
     raw.includes("\\") ||
-    /^login\.html/i.test(raw) ||
+    /^(login|signup|verify|forgot)\.html/i.test(raw) ||
     !/^[A-Za-z0-9._-]+\.html(\?.*)?$/.test(raw)
   ) {
     return "index.html";
@@ -42,53 +43,18 @@ async function finishDestination() {
   location.replace(safeNextPage());
 }
 
-function renderLockedNotice(status) {
-  const howToFix =
-    status.auth_mode === "always"
-      ? "Ask the person who set up this server to set FMI_AUTH_PASSWORD in the server settings and restart it."
-      : "Connect your phone or computer to your home Wi-Fi first, open Find My Item, and tap “Outside-home password” at the bottom of the Home page.";
-
-  fill(
-    main,
-    h(
-      "section",
-      { class: "card auth-card" },
-      h(
-        "div",
-        { class: "auth-hero" },
-        h("span", { class: "auth-badge" }, icon("lock", 28)),
-        h("h2", {}, "No home password set yet"),
-      ),
-      h(
-        "p",
-        { class: "auth-lead" },
-        "For your safety, Find My Item stays locked from outside your home until a password is chosen.",
-      ),
-      h("p", { class: "muted" }, howToFix),
-      h(
-        "div",
-        { class: "actions" },
-        button("Check again", { primary: true, onclick: load }),
-      ),
-    ),
-  );
-}
-
 function renderLoginForm(status) {
   const scanToken = (params.get("scan") || "").trim();
   const err = errorBox();
-  const pw = passwordField("Home password", {
+  const email = emailField("Your email", { id: "login-email", autocomplete: "username" });
+  const pw = passwordField("Password", {
     id: "login-password",
-    placeholder: "Type your home password",
+    placeholder: "Type your password",
     autocomplete: "current-password",
   });
   pw.input.setAttribute("enterkeyhint", "go");
 
-  const rememberInput = h("input", {
-    type: "checkbox",
-    id: "login-remember",
-    checked: true,
-  });
+  const rememberInput = h("input", { type: "checkbox", id: "login-remember", checked: true });
   const rememberRow = h(
     "label",
     { class: "auth-check", for: "login-remember" },
@@ -96,10 +62,9 @@ function renderLoginForm(status) {
     h("span", {}, "Keep me signed in on this device"),
   );
 
-  const introText =
-    status.auth_mode === "always"
-      ? "Enter your home password to see your rooms, cabinets and items."
-      : "You are away from your home Wi-Fi. Enter your home password to open Find My Item.";
+  const notice = params.get("reset")
+    ? h("div", { class: "notice auth-saved-note", role: "status" }, "Your password was changed. Please sign in with the new one.")
+    : null;
 
   const form = h(
     "form",
@@ -107,14 +72,11 @@ function renderLoginForm(status) {
       class: "card auth-card",
       onsubmit: (e) =>
         submitWith(e, err, async () => {
+          const address = email.getValue();
           const password = pw.getValue();
-          if (!password.trim()) {
-            throw new Error("Please type your home password first.");
-          }
-          await api.auth.login({
-            password,
-            remember: rememberInput.checked,
-          });
+          if (!address) throw new Error("Please type your email address.");
+          if (!password) throw new Error("Please type your password.");
+          await api.auth.login({ email: address, password, remember: rememberInput.checked });
           await finishDestination();
         }),
     },
@@ -122,9 +84,10 @@ function renderLoginForm(status) {
       "div",
       { class: "auth-hero" },
       h("span", { class: "auth-badge" }, icon("lock", 28)),
-      h("h2", {}, "Unlock Find My Item"),
+      h("h2", {}, "Sign in to Find My Item"),
     ),
-    h("p", { class: "auth-lead" }, introText),
+    h("p", { class: "auth-lead" }, "Enter your email and password to see your rooms, cabinets and items."),
+    notice,
     scanToken
       ? h(
           "div",
@@ -133,28 +96,25 @@ function renderLoginForm(status) {
         )
       : null,
     err,
+    email.element,
     pw.element,
     rememberRow,
-    h(
-      "div",
-      { class: "actions" },
-      button("Unlock Find My Item", { type: "submit", primary: true, iconName: "unlock" }),
+    h("div", { class: "actions" }, button("Sign in", { type: "submit", primary: true, iconName: "unlock" })),
+    linkRow(
+      textLink("Forgot your password?", "forgot.html"),
+      status.signups_open ? textLink("New here? Create an account", "signup.html") : null,
     ),
   );
 
   fill(main, form);
-  pw.input.focus();
+  email.input.focus();
 }
 
 async function load() {
   try {
     const status = await api.auth.status();
-    if (!status.auth_required || status.authenticated) {
+    if (status.authenticated) {
       await finishDestination();
-      return;
-    }
-    if (!status.password_configured) {
-      renderLockedNotice(status);
       return;
     }
     renderLoginForm(status);

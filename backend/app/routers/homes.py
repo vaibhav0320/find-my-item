@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, select
 
-from ..database import get_session
+from ..services.auth import get_session
 from ..models import Home
 from ..schemas import HomeCreate, HomeOut
 from ..services.homes import create_home, default_home

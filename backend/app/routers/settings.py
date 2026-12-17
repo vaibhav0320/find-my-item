@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session
 
-from ..database import get_session
+from ..services.photos import get_app_config
+
+from ..services.auth import get_session
 from ..models import AppConfig
 from ..schemas import (
     DEFAULT_MAP_MAX_ZOOM,
@@ -36,8 +38,7 @@ def _to_out(row: AppConfig | None) -> AppSettingsOut:
 
 @router.get("", response_model=AppSettingsOut)
 def get_settings(session: Session = Depends(get_session)) -> AppSettingsOut:
-    row = session.get(AppConfig, 1)
-    return _to_out(row)
+    return _to_out(get_app_config(session))
 
 
 @router.patch("", response_model=AppSettingsOut)
@@ -53,10 +54,9 @@ def update_settings(
     if "photo_quality" in fields and body.photo_quality is None:
         raise HTTPException(status_code=422, detail="photo_quality cannot be null.")
 
-    row = session.get(AppConfig, 1)
+    row = get_app_config(session)
     if row is None:
         row = AppConfig(
-            id=1,
             map_max_zoom=DEFAULT_MAP_MAX_ZOOM,
             photo_max_px=DEFAULT_PHOTO_MAX_PX,
             photo_quality=DEFAULT_PHOTO_QUALITY,

@@ -5,18 +5,17 @@ from sqlmodel import Session, col, select
 
 from ..models import Floor, Home, Item, Location
 from ..schemas import clean_name
+from .quota import ensure_homes_room
 
 DEFAULT_HOME_NAME = "My home"
 
 
 def default_home(session: Session) -> Home:
-    home = session.get(Home, 1)
+    """This account's first home (made on first use; sign-up already creates one)."""
+    home = session.exec(select(Home).order_by(Home.id)).first()
     if home is not None:
         return home
-    homes = session.exec(select(Home).order_by(Home.id)).all()
-    if homes:
-        return homes[0]
-    home = Home(id=1, name=DEFAULT_HOME_NAME)
+    home = Home(name=DEFAULT_HOME_NAME)
     session.add(home)
     session.commit()
     session.refresh(home)
@@ -106,6 +105,7 @@ def assert_location_in_home(session: Session, location_id: int, home_id: int) ->
 
 
 def create_home(session: Session, name: str) -> Home:
+    ensure_homes_room(session)
     clean = clean_name(name, "home name")
     assert clean is not None
     home = Home(name=clean)

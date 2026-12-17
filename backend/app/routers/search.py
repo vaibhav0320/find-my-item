@@ -3,7 +3,7 @@ import re
 from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, select
 
-from ..database import get_session
+from ..services.auth import get_session
 from ..models import Item, Location
 from ..services.homes import get_home_or_404, item_effective_home_id, location_home_id, root_home_id
 from ..schemas import SearchOut

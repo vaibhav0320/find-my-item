@@ -1,3 +1,5 @@
+import re
+import unicodedata
 from datetime import datetime
 from typing import Literal
 
@@ -6,11 +8,33 @@ from pydantic import BaseModel, Field, field_validator, model_serializer
 Position = Literal["Loft", "Wall", "Floor"]
 
 
+_BIDI_AND_INVISIBLE = {
+    *range(0x202A, 0x202F),  # bidi embeddings / overrides (text-direction tricks)
+    *range(0x2066, 0x206A),  # bidi isolates
+    0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD,  # zero-width characters, soft hyphen
+}
+
+
+def strip_unsafe(value: str, *, multiline: bool = False) -> str:
+    """Remove control characters and invisible direction tricks from user text.
+
+    The browser always shows text with textContent (so it can never become HTML); this keeps the stored
+    text itself clean for printing, search, email and logs. Newlines and tabs survive only when `multiline`.
+    """
+    keep = {"\n", "\t"} if multiline else set()
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(
+        ch
+        for ch in value
+        if ch in keep or (unicodedata.category(ch) != "Cc" and ord(ch) not in _BIDI_AND_INVISIBLE)
+    )
+
+
 def clean_name(value: str | None, what: str = "name") -> str | None:
     """Trim a name; a name made only of spaces is not a name. None passes through (unset in PATCH)."""
     if value is None:
         return None
-    value = value.strip()
+    value = strip_unsafe(value).strip()
     if not value:
         raise ValueError(f"The {what} cannot be empty.")
     return value
@@ -20,8 +44,22 @@ def blank_to_none(value: str | None) -> str | None:
     """Optional text: trim it, and treat 'nothing but spaces' as not filled in."""
     if value is None:
         return None
-    value = value.strip()
+    value = strip_unsafe(value, multiline=True).strip()
     return value or None
+
+
+MAX_TAGS = 30
+MAX_TAG_LENGTH = 40
+
+
+def clean_tags(values: list[str]) -> list[str]:
+    """Trim tags, drop empty ones, keep them short and free of commas (tags are stored comma separated)."""
+    out: list[str] = []
+    for raw in values:
+        tag = strip_unsafe(raw).replace(",", " ").strip()
+        if tag:
+            out.append(tag[:MAX_TAG_LENGTH])
+    return out
 
 
 # ---------- homes ----------
@@ -70,6 +108,11 @@ class LocationCreate(BaseModel):
     @classmethod
     def _name(cls, value: str) -> str:
         return clean_name(value)
+
+    @field_validator("type", "hint")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        return blank_to_none(value)
 
 
 class LocationRestore(BaseModel):
@@ -262,9 +305,14 @@ class ItemCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     quantity: int = Field(default=1, ge=1, le=100000)
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
     location_id: int | None = None
     home_id: int | None = None  # unplaced items only
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, value: list[str]) -> list[str]:
+        return clean_tags(value)
 
     @field_validator("name")
     @classmethod
@@ -281,12 +329,17 @@ class BulkItemIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     quantity: int = Field(default=1, ge=1, le=100000)
-    tags: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, value: list[str]) -> list[str]:
+        return clean_tags(value)
 
     @field_validator("name")
     @classmethod
     def _name_not_blank(cls, value: str) -> str:
-        value = value.strip()
+        value = clean_name(value, "item name") or ""
         if not value:
             raise ValueError("Item names cannot be empty.")
         return value
@@ -312,9 +365,14 @@ class ItemUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     quantity: int | None = Field(default=None, ge=1, le=100000)
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, max_length=MAX_TAGS)
     location_id: int | None = None
     home_id: int | None = None
+
+    @field_validator("tags")
+    @classmethod
+    def _tags(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else clean_tags(value)
 
     @field_validator("name")
     @classmethod
@@ -356,43 +414,97 @@ class SearchOut(BaseModel):
     place_total: int
 
 
-# ---------- authentication ----------
+# ---------- accounts ----------
+
+EMAIL_RE = re.compile(r"[^@\s]{1,64}@[^@\s.]+(?:\.[^@\s.]+)*\.[^@\s.]{2,}")
+MIN_PASSWORD = 8
+MAX_PASSWORD = 128
 
 
-PasswordSource = Literal["env", "db", "none"]
+def clean_email(value: str) -> str:
+    value = strip_unsafe(value).strip().lower()
+    if len(value) > 254 or not EMAIL_RE.fullmatch(value):
+        raise ValueError("Please type a real email address, like name@example.com.")
+    return value
 
 
-class AuthStatusOut(BaseModel):
-    home_network: bool
-    auth_required: bool
-    authenticated: bool
-    password_configured: bool
-    password_source: PasswordSource
-    auth_mode: Literal["home_bypass", "always"]
+class EmailIn(BaseModel):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return clean_email(value)
+
+
+class SignupIn(EmailIn):
+    password: str = Field(max_length=MAX_PASSWORD)
+
+
+class CodeIn(EmailIn):
+    code: str = Field(max_length=12)
+
+    @field_validator("code")
+    @classmethod
+    def _code(cls, value: str) -> str:
+        digits = re.sub(r"\s+", "", value)
+        if not re.fullmatch(r"\d{6}", digits):
+            raise ValueError("The code is 6 numbers.")
+        return digits
+
+
+class ResetIn(CodeIn):
+    new_password: str = Field(max_length=MAX_PASSWORD)
 
 
 class AuthLoginIn(BaseModel):
-    password: str = Field(min_length=1, max_length=200)
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD)
     remember: bool = True
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return strip_unsafe(value).strip().lower()
+
+
+class AuthPasswordUpdate(BaseModel):
+    current_password: str = Field(min_length=1, max_length=MAX_PASSWORD)
+    new_password: str = Field(max_length=MAX_PASSWORD)
+
+
+class AccountDelete(BaseModel):
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD)
+
+
+class MessageOut(BaseModel):
+    message: str
+
+
+class AuthStatusOut(BaseModel):
+    authenticated: bool
+    email: str | None = None
+    signups_open: bool = True
 
 
 class AuthLoginOut(BaseModel):
     authenticated: bool = True
     token: str
     expires_at: datetime
+    email: str
 
 
-class AuthPasswordUpdate(BaseModel):
-    current_password: str | None = Field(default=None, max_length=200)
-    new_password: str = Field(min_length=4, max_length=200)
-
-    @field_validator("new_password")
-    @classmethod
-    def _clean_pw(cls, value: str) -> str:
-        trimmed = value.strip()
-        if len(trimmed) < 4:
-            raise ValueError("Please choose a password with at least 4 characters.")
-        return trimmed
+class UsageOut(BaseModel):
+    email: str
+    storage_used_bytes: int
+    storage_limit_bytes: int
+    photo_limit_bytes_per_upload: int
+    items: int
+    items_limit: int
+    places: int
+    places_limit: int
+    homes: int
+    homes_limit: int
 
 
 # ---------- admin app settings ----------

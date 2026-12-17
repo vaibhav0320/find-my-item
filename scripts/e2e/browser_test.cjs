@@ -15,22 +15,45 @@ const STEP_MS = Number(process.env.E2E_STEP_TIMEOUT_MS) || 90_000;
 const TOTAL_MS = Number(process.env.E2E_TIMEOUT_MS) || 600_000;
 const log = (msg) => process.stderr.write(`${msg}\n`);
 
+const EMAIL = process.env.E2E_EMAIL || "demo@example.com";
+const PASSWORD = process.env.E2E_PASSWORD || "tulsi-garden-1";
+const MAIL_FILE = process.env.E2E_MAIL_FILE || "";
+// Session token of whoever is signed in in the browser (read from the page after signing in).
+let TOKEN = "";
+
 const api = async (path, opts = {}) => {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15_000);
   try {
+    const headers = {};
+    if (opts.body) headers["Content-Type"] = "application/json";
+    if (opts.token !== undefined ? opts.token : TOKEN) headers.Authorization = `Bearer ${opts.token !== undefined ? opts.token : TOKEN}`;
     const res = await fetch(API + path, {
       signal: ctrl.signal,
       method: opts.method || "GET",
-      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      headers,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
-    return await res.json();
+    const data = await res.json().catch(() => null);
+    if (opts.withStatus) return { status: res.status, data };
+    return data;
   } finally {
     clearTimeout(timer);
   }
 };
 const postApi = (path, body) => api(path, { method: "POST", body });
+
+// The newest 6-digit code "emailed" to an address (the test server writes mail to a file instead of sending it).
+const emailedCode = async (to, purpose) => {
+  const fs = require("fs");
+  for (let i = 0; i < 40; i++) {
+    const lines = fs.existsSync(MAIL_FILE) ? fs.readFileSync(MAIL_FILE, "utf8").trim().split("\n").filter(Boolean) : [];
+    const hit = lines.map((l) => JSON.parse(l)).filter((m) => m.to === to && m.purpose === purpose).pop();
+    if (hit) return hit.code;
+    await sleep(250);
+  }
+  throw new Error(`no ${purpose} email for ${to}`);
+};
 
 let browser;
 const shutdown = async (code) => {
@@ -80,7 +103,7 @@ const totalTimer = setTimeout(() => {
   page.on("pageerror", (e) => problems.push("pageerror: " + e.message));
   page.on("console", (m) => {
     if (m.type() !== "error") return;
-    if (allowAuth401 && /status of 401/i.test(m.text())) return;
+    if (allowAuth401 && /status of 40[01]/i.test(m.text())) return;
     problems.push("console.error: " + m.text());
   });
   page.on("requestfailed", (r) => {
@@ -90,7 +113,7 @@ const totalTimer = setTimeout(() => {
   });
   page.on("response", (r) => {
     if (r.status() >= 400 && !r.url().includes("favicon")) {
-      if (allowAuth401 && r.status() === 401) return;
+      if (allowAuth401 && (r.status() === 401 || (r.status() === 400 && r.url().includes("/api/auth/")))) return;
       problems.push(`HTTP ${r.status()} ${r.url()}`);
     }
   });
@@ -132,6 +155,31 @@ const totalTimer = setTimeout(() => {
   };
   const pageText = () => page.evaluate(() => document.body.innerText);
   const settle = () => sleep(400);
+
+  await step("sign in with email + password (demo account)", async () => {
+    allowAuth401 = true; // opening a page while signed out first asks the API, which says "not signed in"
+    await go("index.html");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    await page.waitForSelector("#login-email", { timeout: 8000 });
+    allowAuth401 = false;
+    expect(await page.$eval("#nav", (e) => e.hidden), "bottom nav should be hidden on login.html");
+    expect((await page.$('button[aria-label="Menu"]')) === null, "burger menu should be hidden on login.html");
+    // Wrong password first: plain-words error, no sign-in.
+    await page.type("#login-email", EMAIL);
+    await page.type("#login-password", "not-the-password");
+    allowAuth401 = true;
+    await clickText("button", "Sign in");
+    await page.waitForSelector(".notice.error:not([hidden])", { timeout: 8000 });
+    allowAuth401 = false;
+    await shot("20-login-wrong-password");
+    await page.$eval("#login-password", (e) => { e.value = ""; });
+    await page.type("#login-password", PASSWORD);
+    await clickText("button", "Sign in");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await page.waitForSelector(".tile", { timeout: 8000 });
+    TOKEN = await page.evaluate(() => localStorage.getItem("fmi_auth_token") || "");
+    expect(TOKEN, "no session token was kept for the two-server setup");
+  });
 
   await step("home lists rooms + scan button", async () => {
     await go("index.html", ".tile");
@@ -426,7 +474,10 @@ const totalTimer = setTimeout(() => {
   const HOST = process.env.E2E_HOST || "127.0.0.1";
   await step("phone on plain http: camera blocked -> explains + offers secure page and setup", async () => {
     if (HOST === "127.0.0.1" || HOST === "localhost") { results.push("SKIP  (no LAN address on this machine)"); return; }
-    await go("index.html", ".tile"); // start from the normal address, then visit via the LAN address
+    // The LAN address is a different browser origin: bring the demo account's session along, like signing in there.
+    await page.goto(`http://${HOST}:${WEB_PORT}/login.html`);
+    await page.waitForSelector("#login-email", { timeout: 8000 });
+    await page.evaluate((t) => localStorage.setItem("fmi_auth_token", t), TOKEN);
     await page.goto(`http://${HOST}:${WEB_PORT}/scan.html`);
     await page.waitForSelector("#code-input", { timeout: 8000 });
     expect(!(await page.evaluate(() => window.isSecureContext)), "expected an insecure context on the LAN address");
@@ -445,7 +496,7 @@ const totalTimer = setTimeout(() => {
     expect(picker.some((l) => l.includes("Open the secure version")), "place picker has no secure-page link: " + picker.join("|"));
   });
 
-  await step("home: search + scan; print labels live in Admin", async () => {
+  await step("home: search + scan; print labels live in Settings", async () => {
     await go("index.html", ".tile");
     const t = await pageText();
     expect(t.includes("Search for an item or place") && t.includes("Scan a place label"), "home buttons missing");
@@ -613,18 +664,18 @@ const totalTimer = setTimeout(() => {
   await step("admin panel: top-right burger menu, clean home, backup & icon-first photo settings", async () => {
     await go("index.html", ".tile");
     const homeMainText = await page.$eval("#main", (e) => e.innerText);
-    expect(!homeMainText.includes("Admin"), "Home main should stay clean without inline Admin button");
+    expect(!homeMainText.includes("Settings"), "Home main should stay clean without inline Settings button");
     expect(!homeMainText.includes("backup"), "Home main should stay clean without inline backup button");
     expect(!homeMainText.includes("outside-home password"), "Home main should stay clean without password button");
 
     await page.click('button[aria-label="Menu"]');
     await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
-    await clickText(".burger-popup .burger-item", "Admin");
+    await clickText(".burger-popup .burger-item", "Settings");
     await page.waitForFunction(() => location.pathname.endsWith("admin.html"), { timeout: 8000 });
     await page.waitForSelector(".admin-section-card", { timeout: 8000 });
     await settle();
     expect((await pageText()).includes("Photo uploads"), "Photo uploads card missing on admin.html");
-    expect(Boolean(await page.$('a[aria-label="Save a backup copy"]')), "Backup icon button missing on admin.html");
+    expect(Boolean(await page.$('a[aria-label="Download my data"]')), "Download-my-data icon button missing on admin.html");
     expect(Boolean(await page.$('a[aria-label="Print labels"]')), "Print labels button missing on admin.html");
 
     await clickText(".pill", "800");
@@ -743,72 +794,153 @@ const totalTimer = setTimeout(() => {
     await page.evaluate(() => localStorage.setItem("fmi_active_home_id", "1"));
   });
 
-  await step("auth: set outside-home password in Admin, then sign in & sign out from burger menu", async () => {
-    try {
-      await go("admin.html", ".admin-section-card");
-      await page.click('button[aria-label="Menu"]');
-      await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
-      const homeMenuText = await page.$eval(".burger-popup", (e) => e.innerText);
-      expect(!homeMenuText.includes("Sign out"), "home Wi-Fi burger menu should not show Sign out");
-      await page.click('button[aria-label="Menu"]');
+  const NEW_EMAIL = `new-${Date.now()}@example.com`;
+  const NEW_PASSWORD = "river-lantern-9";
 
-      await page.click('button[aria-label="Edit outside-home password"]');
-      await page.waitForSelector("#pw-new", { timeout: 8000 });
-      await page.type("#pw-new", "tulsi-garden");
-      await page.click('.auth-modal button[aria-label="Save password"]');
-      await page.waitForSelector(".auth-saved-note:not([hidden])", { timeout: 8000 });
-      expect((await pageText()).includes("Outside-home password saved."), "saved notice missing");
+  await step("account page: email, storage meter, my data; menu shows who is signed in", async () => {
+    await go("index.html", ".tile");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await page.waitForFunction((m) => document.querySelector(".burger-popup")?.innerText.includes(m), { timeout: 5000 }, EMAIL);
+    await clickText(".burger-popup .burger-item", "My account");
+    await page.waitForFunction(() => location.pathname.endsWith("account.html"), { timeout: 8000 });
+    await page.waitForSelector(".storage-meter", { timeout: 8000 });
+    const t = await pageText();
+    expect(t.includes(EMAIL), "account page should show the email");
+    expect(/used of/.test(t) && t.includes("Things") && t.includes("Download my data"), "account page sections missing");
+    await sleep(700);
+    await shot("22-account");
+    await page.click('button[aria-label="Extra large text"]');
+    await settle();
+    expect((await overflow()) <= 1, "account.html overflows horizontally at extra large text");
+    await page.click('button[aria-label="Normal text"]');
+  });
 
-      // Clear local session so we arrive like a brand-new phone on mobile data (public IP).
-      const cdp = await page.createCDPSession();
-      await cdp.send("Network.clearBrowserCookies");
-      await page.evaluate(() => localStorage.removeItem("fmi_auth_token"));
+  await step("sign out from the menu, then sign-up page is reachable", async () => {
+    await go("index.html", ".tile");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Sign out");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    await page.waitForSelector("#login-email", { timeout: 8000 });
+    expect(dialogs.some((d) => d.includes("Sign out on this device")), "sign-out confirm sheet did not appear");
+    // Signed out for real: pages bounce to the sign-in page and the API refuses.
+    expect((await api("/api/locations", { token: "", withStatus: true })).status === 401, "API should refuse when signed out");
+    allowAuth401 = true;
+    await page.goto(BASE + "/index.html");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    allowAuth401 = false;
+    await clickText(".auth-link", "Create an account");
+    await page.waitForFunction(() => location.pathname.endsWith("signup.html"), { timeout: 8000 });
+    await page.waitForSelector("#signup-email", { timeout: 8000 });
+  });
 
-      allowAuth401 = true;
-      await page.setExtraHTTPHeaders({ "X-Forwarded-For": "49.36.120.5" });
-      await page.goto(BASE + "/index.html");
-      await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
-      await page.waitForSelector("#login-password", { timeout: 8000 });
-      allowAuth401 = false;
+  await step("sign up: emailed 6-digit code creates the account, which starts empty", async () => {
+    await go("signup.html", "#signup-email");
+    await page.click('button[aria-label="Extra large text"]');
+    await settle();
+    expect((await overflow()) <= 1, "signup.html overflows horizontally at extra large text");
+    await page.click('button[aria-label="Normal text"]');
+    await page.type("#signup-email", NEW_EMAIL);
+    await page.type("#signup-password", NEW_PASSWORD);
+    await clickText("button", "Send me a code");
+    await page.waitForFunction(() => location.pathname.endsWith("verify.html"), { timeout: 10000 });
+    await page.waitForSelector("#verify-code", { timeout: 8000 });
+    expect((await pageText()).includes(NEW_EMAIL), "verify page should name the email");
+    // No account yet: the password does not work before the code is entered.
+    const early = await api("/api/auth/login", { method: "POST", body: { email: NEW_EMAIL, password: NEW_PASSWORD }, token: "", withStatus: true });
+    expect(early.status === 401, `account must not exist before verification (got ${early.status})`);
+    // A wrong code is refused in plain words.
+    allowAuth401 = true;
+    await page.type("#verify-code", "000000");
+    await clickText("button", "Create my account");
+    await page.waitForSelector(".notice.error:not([hidden])", { timeout: 8000 });
+    allowAuth401 = false;
+    const code = await emailedCode(NEW_EMAIL, "signup");
+    await page.$eval("#verify-code", (e) => { e.value = ""; });
+    await page.type("#verify-code", code);
+    await shot("23-verify-code");
+    await clickText("button", "Create my account");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await page.waitForSelector(".home-empty, .tile, #main", { timeout: 8000 });
+    await settle();
+    const t = await pageText();
+    expect(!t.includes("Kitchen") && !t.includes("Bedroom"), "a new account must not see another account's rooms");
+    TOKEN = await page.evaluate(() => localStorage.getItem("fmi_auth_token") || "");
+    expect(TOKEN, "no session token after sign-up");
+    await shot("24-new-account-home");
+  });
 
-      // Bottom tabs and burger menu stay hidden while locked; no horizontal overflow even at Extra large text.
-      expect(await page.$eval("#nav", (e) => e.hidden), "bottom nav should be hidden on login.html");
-      expect((await page.$('button[aria-label="Menu"]')) === null, "burger menu should be hidden on login.html");
-      await page.click('button[aria-label="Extra large text"]');
-      await settle();
-      expect((await overflow()) <= 1, "login.html overflows horizontally at extra large text");
-      await page.click('button[aria-label="Normal text"]');
+  await step("two accounts are isolated: the new account cannot read or change the demo account's data", async () => {
+    expect((await api("/api/locations/2", { withStatus: true })).status === 404, "another account's place must be 404");
+    expect((await api("/api/items/1", { withStatus: true })).status === 404, "another account's item must be 404");
+    expect((await api("/api/locations/7/items", { withStatus: true })).status === 404, "another account's place items must be 404");
+    expect((await api("/api/items", { withStatus: true })).data.length === 0, "item list must be empty for a new account");
+    const del = await api("/api/locations/2", { method: "DELETE", withStatus: true });
+    expect(del.status === 404, "another account's place must not be deletable");
+    // The demo account still has everything.
+    const demoToken = (await api("/api/auth/login", { method: "POST", body: { email: EMAIL, password: PASSWORD }, token: "" })).token;
+    const still = await api("/api/locations/2", { token: demoToken, withStatus: true });
+    expect(still.status === 200, "demo account lost its data");
+    // Labels carry only a place code: scanning one in the other account must not find the demo place.
+    const scan = await api(`/api/locations/by-token/${encodeURIComponent(still.data.code)}`, { withStatus: true });
+    expect(scan.status === 404, "scanning another account's label should not find it");
+  });
 
-      // Show / Hide password toggle works for older users checking what they typed.
-      await clickText(".pw-toggle", "Show");
-      expect((await page.$eval("#login-password", (e) => e.type)) === "text", "Show did not reveal password");
-      await clickText(".pw-toggle", "Hide");
-      expect((await page.$eval("#login-password", (e) => e.type)) === "password", "Hide did not mask password");
+  await step("my own data: new account can add a place + item and sees it on the account page", async () => {
+    const room = await postApi("/api/locations", { name: "Garage" });
+    expect(room && room.code, "could not create a place in the new account");
+    const it = await postApi("/api/items", { name: "Bike pump", location_id: room.id });
+    expect(it && it.id, "could not create an item in the new account");
+    await go("account.html", ".storage-meter");
+    const t = await pageText();
+    expect(/Things\s*1 of/.test(t) && /Places\s*1 of/.test(t), "account page counts did not update: " + t.slice(0, 400));
+  });
 
-      await page.type("#login-password", "tulsi-garden");
-      await shot("21-login-outside-home");
-      await clickText("button", "Unlock Find My Item");
-      await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
-      await page.waitForSelector(".tile", { timeout: 8000 });
-      await settle();
-      const authedHome = await pageText();
-      expect(authedHome.includes("Kitchen"), "signed-in home missing rooms");
+  await step("forgot password: emailed code sets a new password and the old one stops working", async () => {
+    const NEXT = "maple-window-42";
+    await go("account.html", ".storage-meter");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Sign out");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    await clickText(".auth-link", "Forgot your password?");
+    await page.waitForFunction(() => location.pathname.endsWith("forgot.html"), { timeout: 8000 });
+    await page.type("#forgot-email", NEW_EMAIL);
+    await clickText("button", "Send me a code");
+    await page.waitForSelector("#reset-code", { timeout: 8000 });
+    await sleep(700);
+    await shot("25-forgot-code");
+    const code = await emailedCode(NEW_EMAIL, "reset");
+    await page.type("#reset-code", code);
+    await page.type("#reset-password", NEXT);
+    await clickText("button", "Save new password");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    await page.waitForSelector("#login-email", { timeout: 8000 });
+    expect((await pageText()).includes("password was changed"), "reset notice missing on login page");
+    const old = await api("/api/auth/login", { method: "POST", body: { email: NEW_EMAIL, password: NEW_PASSWORD }, token: "", withStatus: true });
+    expect(old.status === 401, "old password still works after reset");
+    await page.type("#login-email", NEW_EMAIL);
+    await page.type("#login-password", NEXT);
+    await clickText("button", "Sign in");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await page.waitForSelector(".tile", { timeout: 8000 });
+    expect((await pageText()).includes("Garage"), "own data missing after signing back in");
+  });
 
-      // Open top-right burger menu -> Sign out (confirmSheet auto-accepted) returns to login.html.
-      await page.click('button[aria-label="Menu"]');
-      await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
-      await page.waitForFunction(
-        () => document.querySelector(".burger-popup")?.innerText.includes("Sign out"),
-        { timeout: 5000 },
-      );
-      await clickText(".burger-popup .burger-item", "Sign out");
-      await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
-      await page.waitForSelector("#login-password", { timeout: 8000 });
-      expect(dialogs.some((d) => d.includes("Sign out on this device")), "sign-out confirm sheet did not appear");
-    } finally {
-      allowAuth401 = false;
-      await page.setExtraHTTPHeaders({});
-    }
+  await step("delete account: password asked, everything removed, can no longer sign in", async () => {
+    const NEXT = "maple-window-42";
+    await go("account.html", ".storage-meter");
+    await clickText("button", "Delete my account");
+    await page.waitForSelector("#delete-password", { timeout: 8000 });
+    expect(dialogs.some((d) => d.includes("Delete your account")), "delete confirm sheet did not appear");
+    await page.type("#delete-password", NEXT);
+    await sleep(700);
+    await shot("26-delete-account");
+    await clickText(".auth-modal button", "Delete everything");
+    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    const gone = await api("/api/auth/login", { method: "POST", body: { email: NEW_EMAIL, password: NEXT }, token: "", withStatus: true });
+    expect(gone.status === 401, "deleted account can still sign in");
   });
 
   clearTimeout(totalTimer);
@@ -817,7 +949,9 @@ const totalTimer = setTimeout(() => {
   console.log(results.join("\n"));
   const uniq = [...new Set(problems)];
   console.log(uniq.length ? "\nBROWSER PROBLEMS:\n" + uniq.join("\n") : "\nNo console errors, page errors or failed requests.");
-  process.exit(results.some((r) => r.startsWith("FAIL")) ? 1 : 0);
+  const cspBroken = uniq.some((p) => /content security policy|refused to (apply|execute|load)/i.test(p));
+  if (cspBroken) console.log("\nA page broke its Content-Security-Policy: see the problems above.");
+  process.exit(results.some((r) => r.startsWith("FAIL")) || cspBroken ? 1 : 0);
 })().catch(async (e) => {
   clearTimeout(totalTimer);
   log("E2E crashed: " + e.message);

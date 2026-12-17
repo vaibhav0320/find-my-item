@@ -110,7 +110,7 @@ extra-large labels. Scanning a label with any phone camera opens `http://<ip>:80
 place that is no longer in the app opens "Bring this place back": type its name and it works again under the same code
 (rooms first, then cabinets, then shelves; the app guides you). The same button appears on the Scan page. Labels printed
 before this change hold a random token instead; they work while the data exists but cannot be rebuilt after a loss, so
-reprint those once (or keep a backup: Home > "Save a backup copy").
+reprint those once (or keep a copy: menu > My account > "Download my data").
 **Labels remember whether they were made in HTTP or HTTPS mode: after switching, print them again.**
 (Scanning inside the app still reads old labels, because it only uses the last part of the address.)
 
@@ -172,16 +172,45 @@ When you own a domain, skip the home-made authority so phones need no setup at a
 
 The QR reader is [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0), vendored in `frontend/vendor/`.
 
-## Outside-home password & Cloud / Docker deployment
+## Accounts, security & Cloud / Docker deployment
 
-- **On your home Wi-Fi (`FMI_AUTH_MODE=home_bypass`, the default):** no password is asked when opening the app on `localhost` or on your home network (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`), unless the connection comes in through a public tunnel or reverse proxy (`CF-Connecting-IP`, `X-Forwarded-For`, `Tailscale-Funnel-Request`, etc.).
-- **From the public internet:** visitors are sent to **Sign in** (`login.html`) and must enter your household password. Set or change the password right inside the app (**Home › Set outside-home password**), or set `FMI_AUTH_PASSWORD=...` in `backend/.env`. Until a password is set, public internet access stays locked (`403`) so nothing is ever exposed by accident.
-- **"Keep me signed in on this device"** remembers a phone or computer for 30 days (`FMI_SESSION_DAYS`) with a signed `HttpOnly` cookie + token; changing the password signs out old sessions everywhere.
+Everyone has their **own account**: places, items and photos are private to the person who made them.
+
+- **Sign up** (`signup.html`): e-mail + password, then a **6-digit code sent by e-mail**. The account is only created after the
+  right code is typed (it works for 15 minutes; 5 wrong tries cancel it; a new code can be requested once a minute).
+  **Forgot password** works the same way (code by e-mail, then a new password).
+- **Sign in** (`login.html`): e-mail + password. "Keep me signed in on this device" lasts 30 days (`FMI_SESSION_DAYS`).
+  Changing the password signs every other device out. Printed QR labels still work: signed out, a scan asks you to sign in and then
+  opens the place in **your** account.
+- **My account** (burger menu): storage used, counts, change password, **Download my data** (zip), sign out, **delete my account**.
+- **Limits so nobody can abuse a public server** (all adjustable, see `backend/.env.example`): photo storage per account
+  (`FMI_USER_QUOTA_MB`, default 200 MB), size of one photo, maximum pictures per item, maximum items / places / homes per account,
+  uploads per minute, a refusal to fill the server's disk, a cap on sign-ups (`FMI_MAX_USERS`) and on sign-ups per visitor address.
+- **Security:** passwords are stored only as scrypt hashes; sessions are signed `HttpOnly` + `SameSite` cookies (`Secure` over HTTPS);
+  strict Content-Security-Policy (no inline scripts), `X-Frame-Options`, `nosniff`, HSTS over HTTPS, cross-site request check,
+  request-size limits, login / code / sign-up rate limits, no "does this e-mail exist?" hints, and user text is always inserted as text
+  (never as HTML). Photos are re-encoded on upload, so a file pretending to be a picture is never served as-is.
+- **Sending the codes.** The default (`FMI_MAIL_BACKEND=console`) prints the e-mail in the server window: fine on your own laptop,
+  but for real visitors set up SMTP (for Gmail create an "App password" and use `smtp.gmail.com`, port 587). See `backend/.env.example`.
+- **Looking after accounts** (no admin web page; run on the server, from `backend/`):
+  ```bash
+  ../.venv/bin/python scripts/manage_users.py list
+  ../.venv/bin/python scripts/manage_users.py create mum@example.com 'a good password'   # skip the e-mail step
+  ../.venv/bin/python scripts/manage_users.py quota mum@example.com 500                    # 500 MB of photos
+  ../.venv/bin/python scripts/manage_users.py signout mum@example.com                      # sign out everywhere
+  ../.venv/bin/python scripts/manage_users.py delete mum@example.com                       # account + all data
+  ```
+- **Upgrading from the single-password version:** the first start archives the old database and photos next to the new ones
+  (`app.db.legacy-<date>`, `media.legacy-<date>`) and begins with an empty one. Nothing is deleted.
+- **Limits of this build:** the rate limiters live in memory, so run **one** server process (the default). Real e-mail delivery
+  depends on your SMTP provider.
 - **Deploying to a cloud provider or Docker service provider** (Render, Fly.io, Railway, Cloud Run, DigitalOcean, VPS):
   ```bash
-  FMI_AUTH_PASSWORD="your-home-password" docker compose up -d --build
+  FMI_SMTP_HOST=smtp.gmail.com FMI_SMTP_USER=you@gmail.com FMI_SMTP_PASSWORD="app-password" docker compose up -d --build
   ```
-  `Dockerfile` sets `FMI_SERVE_FRONTEND=1` (serves both `frontend/` and `/api/*` on a single `${PORT:-8000}`), `FMI_AUTH_MODE=always` (so cloud internal `10.x` / `172.x` VPC networks never bypass the password), and stores both SQLite (`/data/app.db`) and photos (`/data/media`) in a single `/data` volume. If your home internet has a fixed public IP (or Tailscale IP), set `FMI_HOME_IPS=203.0.113.50/32` to skip the password from home even when hosted in the cloud.
+  `Dockerfile` sets `FMI_SERVE_FRONTEND=1` (serves both `frontend/` and `/api/*` on a single `${PORT:-8000}`) and `FMI_MAIL_BACKEND=smtp`,
+  and stores both SQLite (`/data/app.db`) and photos (`/data/media`) in a single `/data` volume. Put it behind HTTPS (a reverse proxy
+  such as Caddy), list that proxy in `FMI_TRUSTED_PROXIES`, and set `FMI_ALLOWED_HOSTS` to your domain.
 
 ## Cabinet codes
 

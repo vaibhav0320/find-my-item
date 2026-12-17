@@ -1,6 +1,6 @@
-// Household Admin Panel (admin.html) — compact, icon-first controls for admins.
-import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=15";
-import { loadHomes } from "./homes.js?v=15";
+// Settings (admin.html) — compact, icon-first controls for this account's map zoom and photo size.
+import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=16";
+import { loadHomes } from "./homes.js?v=16";
 import {
   button,
   errorBox,
@@ -9,13 +9,12 @@ import {
   h,
   icon,
   mountShell,
-  passwordField,
   pillGroup,
   showError,
   submitWith,
-} from "./ui.js?v=15";
+} from "./ui.js?v=16";
 
-const { main } = mountShell({ title: "Admin", backHref: "index.html", activeTab: "home" });
+const { main } = mountShell({ title: "Settings", backHref: "index.html", activeTab: "home" });
 
 const MIN_MAX_ZOOM = 1.0;
 const MAX_MAX_ZOOM = 4.0;
@@ -78,118 +77,15 @@ const estimatePhotoKb = (px, quality) => {
   return `~${est} KB`;
 };
 
-function passwordStatusText(authStatus) {
-  if (!authStatus) return "—";
-  if (authStatus.password_source === "env") return "Env var";
-  if (!authStatus.password_configured) return "Not set";
-  return authStatus.auth_mode === "always" ? "Always on" : "Wi-Fi bypass";
-}
-
-function openPasswordDialog(authStatus, onSaved) {
-  const previous = document.activeElement;
-  const close = () => {
-    document.removeEventListener("keydown", onKey, true);
-    overlay.remove();
-    if (previous && previous.focus) previous.focus();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-    }
-  };
-
-  let content;
-  if (authStatus?.password_source === "env") {
-    content = h(
-      "div",
-      { class: "auth-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "auth-modal-title" },
-      h("h2", { id: "auth-modal-title" }, "Outside-home password"),
-      h("p", { class: "muted small" }, "Managed via FMI_AUTH_PASSWORD environment variable."),
-      h(
-        "div",
-        { class: "admin-toolbar" },
-        button("Close", { primary: true, iconName: "close", iconOnly: true, onclick: close }),
-      ),
-    );
-  } else {
-    const err = errorBox();
-    const hasExisting = authStatus?.password_source === "db";
-    const currentPw = hasExisting
-      ? passwordField("Current password", {
-          id: "pw-current",
-          placeholder: "Current password",
-          autocomplete: "current-password",
-        })
-      : null;
-    const newPw = passwordField(hasExisting ? "New password" : "Password", {
-      id: "pw-new",
-      placeholder: "Min 4 characters",
-      autocomplete: "new-password",
-    });
-
-    content = h(
-      "form",
-      {
-        class: "auth-modal",
-        role: "dialog",
-        "aria-modal": "true",
-        "aria-labelledby": "auth-modal-title",
-        onsubmit: (e) =>
-          submitWith(e, err, async () => {
-            if (hasExisting && !currentPw.getValue().trim()) {
-              throw new Error("Enter current password.");
-            }
-            const nextVal = newPw.getValue().trim();
-            if (nextVal.length < 4) {
-              throw new Error("Password must be at least 4 characters.");
-            }
-            await api.auth.setPassword({
-              current_password: hasExisting ? currentPw.getValue() : null,
-              new_password: nextVal,
-            });
-            close();
-            if (onSaved) onSaved();
-          }),
-      },
-      h("h2", { id: "auth-modal-title" }, "Outside-home password"),
-      err,
-      currentPw ? currentPw.element : null,
-      newPw.element,
-      h(
-        "div",
-        { class: "admin-toolbar" },
-        button("Save password", { type: "submit", primary: true, iconName: "save", iconOnly: true }),
-        button("Cancel", { iconName: "close", iconOnly: true, onclick: close }),
-      ),
-    );
-  }
-
-  const overlay = h(
-    "div",
-    { class: "auth-backdrop", onclick: (e) => { if (e.target === overlay) close(); } },
-    content,
-  );
-  document.addEventListener("keydown", onKey, true);
-  document.body.append(overlay);
-  const firstFocus = overlay.querySelector("input, button");
-  if (firstFocus) firstFocus.focus();
-}
-
 async function load() {
   try {
-    const [initial, authStatus] = await Promise.all([
-      api.settings.get(),
-      api.auth.status().catch(() => null),
-    ]);
-    renderAdmin(initial, authStatus);
+    renderAdmin(await api.settings.get());
   } catch (err) {
     showError(main, err, load);
   }
 }
 
-function renderAdmin(initial, initialAuthStatus) {
-  let authStatus = initialAuthStatus;
+function renderAdmin(initial) {
   let maxZoom = clampMaxZoom(initial?.map_max_zoom ?? DEFAULT_APP_SETTINGS.map_max_zoom);
   let photoMaxPx = clampPhotoPx(initial?.photo_max_px ?? DEFAULT_APP_SETTINGS.photo_max_px);
   let photoQuality = clampPhotoQuality(initial?.photo_quality ?? DEFAULT_APP_SETTINGS.photo_quality);
@@ -242,33 +138,11 @@ function renderAdmin(initial, initialAuthStatus) {
           h(
             "div",
             { class: "admin-row-info" },
-            icon("key", 20),
-            h("span", { class: "admin-row-label" }, "Outside-home password"),
-            h("span", { class: "admin-chip" }, passwordStatusText(authStatus)),
-          ),
-          button("Edit outside-home password", {
-            iconName: "edit",
-            iconOnly: true,
-            onclick: () =>
-              openPasswordDialog(authStatus, async () => {
-                authStatus = await api.auth.status().catch(() => authStatus);
-                savedNote.textContent = "Outside-home password saved.";
-                savedNote.hidden = false;
-                paintSystemCard();
-              }),
-          }),
-        ),
-        h(
-          "div",
-          { class: "admin-row" },
-          h(
-            "div",
-            { class: "admin-row-info" },
             icon("box", 20),
-            h("span", { class: "admin-row-label" }, "Backup"),
-            h("span", { class: "admin-chip" }, "DB + photos"),
+            h("span", { class: "admin-row-label" }, "Download my data"),
+            h("span", { class: "admin-chip" }, "Data + photos"),
           ),
-          button("Save a backup copy", {
+          button("Download my data", {
             href: api.backupUrl(),
             iconName: "download",
             iconOnly: true,
@@ -456,7 +330,7 @@ function renderAdmin(initial, initialAuthStatus) {
         h(
           "div",
           { class: "admin-settings-head" },
-          h("span", { class: "admin-settings-title" }, "Server settings"),
+          h("span", { class: "admin-settings-title" }, "My settings"),
           h(
             "div",
             { class: "admin-toolbar" },

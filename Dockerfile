@@ -17,11 +17,10 @@ RUN useradd --create-home --shell /bin/bash appuser \
 
 # Cloud / container defaults:
 # - Serve frontend + API together on a single $PORT (`FMI_SERVE_FRONTEND=1`)
-# - Require household password everywhere (`FMI_AUTH_MODE=always`) because 10.x / 172.x in
-#   cloud/Docker belong to the provider's internal network, not home Wi-Fi.
-#   (Override `FMI_AUTH_MODE=home_bypass` if running Docker on your own home server.)
+# - Real e-mail for the sign-up codes (`FMI_MAIL_BACKEND=smtp`): set FMI_SMTP_HOST / _USER / _PASSWORD at run time.
+#   Without them nobody can finish signing up (the code could not be delivered).
 ENV FMI_SERVE_FRONTEND=1 \
-    FMI_AUTH_MODE=always \
+    FMI_MAIL_BACKEND=smtp \
     FMI_TRUSTED_PROXIES="127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7" \
     FMI_DATABASE_URL="sqlite:////data/app.db" \
     FMI_MEDIA_DIR="/data/media" \

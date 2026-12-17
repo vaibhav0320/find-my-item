@@ -8,7 +8,7 @@
 #   scripts\servers.ps1 status
 #   scripts\servers.ps1 logs               follow both logs (Ctrl-C leaves the servers running)
 #
-# Wraps scripts\run_backend.ps1 and scripts\run_frontend.ps1. PIDs, mode, and logs live in .run\ (git-ignored).
+# Wraps run_backend.ps1 / run_frontend.ps1 logic via fmi_windows.ps1. PIDs, mode, and logs live in .run\ (git-ignored).
 param(
     [Parameter(Position = 0)]
     [ValidateSet("start", "stop", "restart", "reload", "status", "logs", "help")]
@@ -17,12 +17,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ROOT = Split-Path -Parent $PSScriptRoot
-$RUN = Join-Path $ROOT ".run"
-$PY = Join-Path $ROOT ".venv\Scripts\python.exe"
+. (Join-Path $PSScriptRoot "fmi_windows.ps1")
+$RUN = Join-Path $FmiRoot ".run"
 $PORTS = @(8000, 8080, 8081)
-$runBackend = Join-Path $PSScriptRoot "run_backend.ps1"
-$runFrontend = Join-Path $PSScriptRoot "run_frontend.ps1"
 
 function Show-Usage {
     @(
@@ -47,9 +44,8 @@ function Get-ListenerPids([int]$Port) {
     catch { }
 
     if ($pids.Count -eq 0) {
-        $pattern = [regex]::Escape(":$Port")
         netstat -ano | ForEach-Object {
-            if ($_ -match "\s$pattern\s+.*LISTENING\s+(\d+)\s*$") {
+            if ($_ -match ":$Port\s+.*LISTENING\s+(\d+)\s*$") {
                 [void]$pids.Add([int]$Matches[1])
             }
         }
@@ -82,8 +78,8 @@ function Get-CurrentMode {
 }
 
 function Get-LanIp {
-    if (-not (Test-Path -LiteralPath $PY)) { return "" }
-    return (& $PY -c "from app.config import detect_lan_ip; print(detect_lan_ip())").Trim()
+    if (-not (Test-Path -LiteralPath $FmiPy)) { return "" }
+    return (& $FmiPy -c "from app.config import detect_lan_ip; print(detect_lan_ip())").Trim()
 }
 
 function Stop-Servers {
@@ -141,15 +137,29 @@ function Wait-ForUrl([string]$Url, [int]$Seconds) {
     return $false
 }
 
-function Start-ServerProcess([string]$ScriptPath, [string]$LogPath, [switch]$UseHttps) {
-    $httpsArg = if ($UseHttps) { "-Https" } else { "" }
-    $scriptEsc = $ScriptPath.Replace("'", "''")
-    $logEsc = $LogPath.Replace("'", "''")
-    $command = "& '$scriptEsc' $httpsArg *>> '$logEsc' 2>&1"
-    return Start-Process -FilePath "powershell.exe" `
-        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $command) `
+function Start-FmiLoggedProcess($StartInfo, [string]$LogPath) {
+  # Start python directly (not nested powershell). RedirectStandard* applies to the real server process.
+    $errLog = "${LogPath}.err"
+    return Start-Process -FilePath $StartInfo.FilePath `
+        -ArgumentList $StartInfo.ArgumentList `
+        -WorkingDirectory $StartInfo.WorkingDirectory `
         -WindowStyle Hidden `
+        -RedirectStandardOutput $LogPath `
+        -RedirectStandardError $errLog `
         -PassThru
+}
+
+function Write-LogTail([string]$Label, [string]$LogPath) {
+    Write-Host "${Label}:" -ForegroundColor Red
+    foreach ($path in @($LogPath, "${LogPath}.err")) {
+        if (Test-Path -LiteralPath $path) {
+            $lines = Get-Content -LiteralPath $path -ErrorAction SilentlyContinue
+            if ($lines) {
+                Write-Host "--- $(Split-Path -Leaf $path) ---"
+                $lines | Select-Object -Last 15 | Write-Host
+            }
+        }
+    }
 }
 
 function Start-Servers {
@@ -160,9 +170,7 @@ Run 'scripts\servers.ps1 stop' first (or use 'restart').
 "@
     }
 
-    if (-not (Test-Path -LiteralPath $PY)) {
-        Write-Error "Python venv not found: $PY"
-    }
+    Assert-FmiVenv
 
     $mode = if ($Https) { "https" } else { "http" }
     $scheme = $mode
@@ -170,25 +178,29 @@ Run 'scripts\servers.ps1 stop' first (or use 'restart').
     Set-Content -LiteralPath (Join-Path $RUN "mode") -Value $mode -NoNewline
     $backendLog = Join-Path $RUN "backend.log"
     $frontendLog = Join-Path $RUN "frontend.log"
-    "" | Set-Content -LiteralPath $backendLog
-    "" | Set-Content -LiteralPath $frontendLog
+    foreach ($path in @($backendLog, $frontendLog, "${backendLog}.err", "${frontendLog}.err")) {
+        "" | Set-Content -LiteralPath $path -ErrorAction SilentlyContinue
+    }
 
-    $backendProc = Start-ServerProcess -ScriptPath $runBackend -LogPath $backendLog -UseHttps:$Https
+    Write-Host "Preparing backend..."
+    $backendInfo = Get-FmiBackendStartInfo -Https:$Https -Background
+    $backendProc = Start-FmiLoggedProcess -StartInfo $backendInfo -LogPath $backendLog
     Set-Content -LiteralPath (Join-Path $RUN "backend.pid") -Value $backendProc.Id -NoNewline
-    $frontendProc = Start-ServerProcess -ScriptPath $runFrontend -LogPath $frontendLog -UseHttps:$Https
+
+    Write-Host "Preparing frontend..."
+    $frontendInfo = Get-FmiFrontendStartInfo -Https:$Https
+    $frontendProc = Start-FmiLoggedProcess -StartInfo $frontendInfo -LogPath $frontendLog
     Set-Content -LiteralPath (Join-Path $RUN "frontend.pid") -Value $frontendProc.Id -NoNewline
 
     Write-Host "Starting servers ($mode mode)..."
     $ok = $true
-    if (-not (Wait-ForUrl "$scheme`://localhost:8000/api/health" 40)) {
+    if (-not (Wait-ForUrl "$scheme`://127.0.0.1:8000/api/health" 40)) {
         $ok = $false
-        Write-Host "API did not start:" -ForegroundColor Red
-        Get-Content -LiteralPath $backendLog -Tail 15 | Write-Host
+        Write-LogTail -Label "API did not start" -LogPath $backendLog
     }
-    if (-not (Wait-ForUrl "$scheme`://localhost:8080/" 40)) {
+    if (-not (Wait-ForUrl "$scheme`://127.0.0.1:8080/" 40)) {
         $ok = $false
-        Write-Host "Web app did not start:" -ForegroundColor Red
-        Get-Content -LiteralPath $frontendLog -Tail 15 | Write-Host
+        Write-LogTail -Label "Web app did not start" -LogPath $frontendLog
     }
 
     if (-not $ok) {
@@ -228,11 +240,16 @@ function Show-Status {
 
 function Show-Logs {
     New-Item -ItemType Directory -Force -Path $RUN | Out-Null
-    $backendLog = Join-Path $RUN "backend.log"
-    $frontendLog = Join-Path $RUN "frontend.log"
-    if (-not (Test-Path -LiteralPath $backendLog)) { "" | Set-Content -LiteralPath $backendLog }
-    if (-not (Test-Path -LiteralPath $frontendLog)) { "" | Set-Content -LiteralPath $frontendLog }
-    Get-Content -LiteralPath $backendLog, $frontendLog -Wait -Tail 20
+    $paths = @(
+        (Join-Path $RUN "backend.log"),
+        (Join-Path $RUN "backend.log.err"),
+        (Join-Path $RUN "frontend.log"),
+        (Join-Path $RUN "frontend.log.err")
+    )
+    foreach ($path in $paths) {
+        if (-not (Test-Path -LiteralPath $path)) { "" | Set-Content -LiteralPath $path }
+    }
+    Get-Content -LiteralPath $paths -Wait -Tail 20
 }
 
 switch ($Command) {
