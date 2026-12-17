@@ -1,6 +1,7 @@
 # Progress
 
 ## Works
+- **Multi-user accounts (current auth model):** sign up with e-mail + password + emailed 6-digit code (account created only after the code), sign in, forgot password by code, My account page (storage meter, counts, change password, download my data, delete account), per-account data isolation (`scope.py`), per-account quotas and abuse limits, security headers/CSP/CSRF checks, `manage_users.py`. 262 backend tests, 43 browser checks (+ 8 HTTPS) all passing. Older notes below that mention the household password, `home_bypass`, `AuthConfig` or "Outside-home password" are SUPERSEDED.
 - Backend API: health, locations CRUD (+ next-code preview, by-token / by-code lookup, items-in-location, recursive),
   items CRUD with text filter, bulk create, bulk move, QR image endpoint, `/l/{token}` redirect, photo upload / serve /
   delete for places and items with server-made thumbnails. Codes BED / BED-1 / BED-L1 / BED-W1 / BED-1.1.
@@ -17,8 +18,7 @@
 - Frontend: Home, Search, All items, Location, Item, Add, Bulk add, Bulk move, Scan, Labels pages; real thumbnails everywhere
   (fallback icon boxes when no photo); photo pickers; photo galleries; place picker with optional label scan.
 - In-page QR scanner (jsQR, vendored) with list + typed-code fallbacks.
-- Tests: 108 backend tests (`backend/tests`) + 29 browser checks (`scripts/e2e/run.sh`) + 7 HTTPS browser checks
-  (`scripts/e2e/run.sh --https`), all passing.
+- Tests: see the accounts line above (backend + browser + HTTPS suites).
 - Backup download (`GET /api/backup`, icon button inside `admin.html`) and "Recently added" API (`/api/items?sort=recent&limit=`).
 - Labels need no reprint after data loss or IP changes: QR holds `/l/{code}` (no IP), and printed label cards show only the QR code + code heading; unknown code -> "Bring this place back" (`restore.html`,
   `POST /api/locations/restore`).
@@ -65,3 +65,9 @@
 - NOT tested: real printer output (print CSS), real phone browsers / iOS Safari, dark vs light print appearance.
 - Browser test runs at a 390px phone viewport on Chrome only.
 - Starlette prints a deprecation warning about httpx in tests (harmless).
+
+## Known limits (accounts)
+- Rate limiters are in memory: run ONE server process.
+- Per-e-mail login lockout can be used to lock a victim out for a few minutes (accepted trade-off).
+- Real e-mail delivery (SMTP, spam folders) and real phones are not covered by the automated tests.
+- There is no import: "Download my data" is a safe copy (data.json + photos), not a restorable backup. Old single-user data sits in `*.legacy-<stamp>` next to the new database.

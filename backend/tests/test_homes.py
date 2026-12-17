@@ -1,9 +1,4 @@
-"""Multiple homes under one household."""
-
-from sqlalchemy import text
-from sqlmodel import create_engine
-
-from app.database import ensure_home_columns
+"""Multiple homes inside one account."""
 
 
 def test_list_and_create_home(client):
@@ -56,54 +51,3 @@ def test_search_filter_by_home(client):
     scoped = client.get("/api/search", params={"q": "alpha", "home_id": 1}).json()
     assert scoped["item_total"] >= 1
     assert all(i["home_id"] == 1 for i in scoped["items"])
-
-
-def test_legacy_db_gets_default_home(tmp_path):
-    from app.database import ensure_item_nullable_location
-
-    db_file = tmp_path / "legacy.db"
-    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
-    with eng.begin() as conn:
-        conn.execute(
-            text(
-                """
-                CREATE TABLE location (
-                    id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, kind VARCHAR NOT NULL,
-                    parent_id INTEGER, code VARCHAR NOT NULL UNIQUE, qr_token VARCHAR NOT NULL UNIQUE,
-                    created_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-        conn.execute(
-            text(
-                "INSERT INTO location (id, name, kind, code, qr_token, created_at) "
-                "VALUES (1, 'Bed', 'room', 'BED', 'tok123', '2026-01-01')"
-            )
-        )
-        conn.execute(
-            text(
-                """
-                CREATE TABLE floor (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, level INTEGER NOT NULL)
-                """
-            )
-        )
-        conn.execute(text("INSERT INTO floor (id, name, level) VALUES (1, 'Ground', 0)"))
-        conn.execute(
-            text(
-                """
-                CREATE TABLE item (
-                    id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, description VARCHAR,
-                    quantity INTEGER NOT NULL, tags VARCHAR NOT NULL,
-                    location_id INTEGER, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL
-                )
-                """
-            )
-        )
-
-    ensure_home_columns(eng)
-    ensure_item_nullable_location(eng)
-    with eng.begin() as conn:
-        assert conn.execute(text("SELECT name FROM home WHERE id = 1")).scalar() == "My home"
-        assert conn.execute(text("SELECT home_id FROM location WHERE id = 1")).scalar() == 1
-        assert conn.execute(text("SELECT home_id FROM floor WHERE id = 1")).scalar() == 1

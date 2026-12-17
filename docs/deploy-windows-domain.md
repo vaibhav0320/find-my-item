@@ -81,10 +81,20 @@ FMI_HTTPS=0
 FMI_PUBLIC_API_URL=https://YOUR-DOMAIN
 FMI_PUBLIC_FRONTEND_URL=https://YOUR-DOMAIN
 
-FMI_AUTH_MODE=home_bypass
+FMI_ALLOWED_HOSTS=YOUR-DOMAIN
+FMI_TRUSTED_PROXIES=127.0.0.1/32,::1/128
+
+# Sign-up codes are sent by e-mail (see backend/.env.example, "Accounts, e-mail codes & limits")
+FMI_MAIL_BACKEND=smtp
+FMI_MAIL_FROM=Find My Item <no-reply@YOUR-DOMAIN>
+FMI_SMTP_HOST=smtp.gmail.com
+FMI_SMTP_PORT=587
+FMI_SMTP_USER=you@gmail.com
+FMI_SMTP_PASSWORD=your-app-password
 ```
 
-TLS is terminated by **Caddy**, so `FMI_HTTPS=0` here. Optional later: `FMI_AUTH_PASSWORD=...` if you expose the site on the public internet.
+TLS is terminated by **Caddy**, so `FMI_HTTPS=0` here. `FMI_TRUSTED_PROXIES` lists Caddy so the real visitor address is used for the sign-in limits.
+Everyone signs up with e-mail + password and a 6-digit e-mailed code.
 
 ---
 

@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=15";
-import { adoptHomeFromRecord, homeScope } from "./homes.js?v=15";
-import { homeMinimap } from "./minimap.js?v=15";
+import { api } from "./api.js?v=16";
+import { adoptHomeFromRecord, homeScope } from "./homes.js?v=16";
+import { homeMinimap } from "./minimap.js?v=16";
 import {
   button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
-  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=15";
+  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=16";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });

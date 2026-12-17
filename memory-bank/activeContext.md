@@ -1,6 +1,14 @@
 # Active Context
 
 ## Current focus
+**Multi-user accounts + security hardening (done, `?v=16`).** The app now has accounts instead of the shared household password:
+- Backend: `User`/`EmailCode`/`ServerSecret` models, `owner_id` on every owned table with automatic scoping (`app/scope.py`), `routers/auth.py` (signup -> verify -> login/logout/password/forgot/reset/delete account), `services/{auth,mail,quota,ratelimit}.py`, `app/security.py` (CSP, CSRF origin check, body limits, CORS), `backend/scripts/manage_users.py`.
+- Frontend: `login`/`signup`/`verify`/`forgot`/`account` pages, `js/authkit.js`, burger menu = who am I + My account + Settings (was Admin) + Sign out; `admin.html` lost the outside-home password row; `html:` in `h()` only accepts static SVG; styles through `style.cssText`; `fmi_active_home_id` is set at sign-in.
+- Old single-user database was archived (`backend/data/app.db.legacy-*`, `backend/media.legacy-*`) on first start; users start fresh.
+- Next ideas: SMTP smoke test with a real mailbox, optional admin page for quotas, import of "Download my data" zips, shared homes between accounts.
+- Everything below this line is older history; anything about the household password / `home_bypass` / `AuthConfig` is superseded.
+
+## Previous focus
 Adhoc / unplaced items (`Item.location_id` nullable, searchable, filterable, and assignable anytime) completed (`?v=14`):
 - **Adhoc Items Without a Place (`backend/app/models.py`, `backend/app/database.py`, `backend/app/schemas.py`, `backend/app/routers/items.py`, `backend/app/routers/search.py`, `frontend/js/*`)**:
   - `Item.location_id` is now `int | None = None`; `ensure_item_nullable_location(engine)` in `database.py` safely upgrades legacy SQLite `item` tables (`NOT NULL` -> nullable via atomic 12-step table rebuild preserving rows and indexes).

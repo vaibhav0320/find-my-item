@@ -1,10 +1,13 @@
 """Photo storage: validate, normalise, resize, make a thumbnail, serve.
 
 Every upload becomes two JPEG files under settings.media_dir:
-    <subdir>/<stem>-<token>.jpg          full photo (max 1600px, rotated upright)
-    <subdir>/<stem>-<token>.thumb.jpg    160px square crop for lists
+    u<owner>/<subdir>/<stem>-<token>.jpg          full photo (max 1600px, rotated upright)
+    u<owner>/<subdir>/<stem>-<token>.thumb.jpg    160px square crop for lists
 File names contain a random token, so a replaced photo gets a new URL and browsers can
-cache photo URLs forever.
+cache photo URLs for the signed-in user (`private`, never shared caches).
+
+Nothing the user uploads is ever served as it came in: the picture is decoded, rotated, resized and
+re-encoded as a fresh JPEG, so scripts or odd formats hidden in a file cannot survive.
 """
 
 import io
@@ -14,10 +17,10 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from ..config import settings
-from ..models import AppConfig
+from ..models import AppConfig, User
 from ..schemas import (
     DEFAULT_PHOTO_MAX_PX,
     DEFAULT_PHOTO_QUALITY,
@@ -26,17 +29,27 @@ from ..schemas import (
     MIN_PHOTO_MAX_PX,
     MIN_PHOTO_QUALITY,
 )
+from . import quota
 
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_BYTES = settings.max_upload_mb * 1024 * 1024
 FULL_MAX_PX = DEFAULT_PHOTO_MAX_PX
 FULL_QUALITY = DEFAULT_PHOTO_QUALITY
 THUMB_PX = 160
-_CACHE_FOREVER = {"Cache-Control": "public, max-age=31536000, immutable"}
+_PRIVATE_CACHE = {
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": "inline",
+}
+
+
+def get_app_config(session: Session) -> AppConfig | None:
+    """This account's settings row (the session only sees its own)."""
+    return session.exec(select(AppConfig)).first()
 
 
 def get_photo_settings(session: Session) -> tuple[int, int]:
     """Return active (photo_max_px, photo_quality) from AppConfig with safe clamping."""
-    row = session.get(AppConfig, 1)
+    row = get_app_config(session)
     raw_px = row.photo_max_px if row and row.photo_max_px is not None else FULL_MAX_PX
     raw_q = row.photo_quality if row and row.photo_quality is not None else FULL_QUALITY
     max_px = max(MIN_PHOTO_MAX_PX, min(MAX_PHOTO_MAX_PX, int(raw_px)))
@@ -53,6 +66,19 @@ def version(rel: str) -> str:
     return Path(rel).stem.rsplit("-", 1)[-1]
 
 
+def stored_size(rel: str | None) -> int:
+    """Bytes on disk for a stored photo plus its thumbnail."""
+    if not rel:
+        return 0
+    total = 0
+    for name in (rel, thumb_rel(rel)):
+        try:
+            total += (settings.media_dir / name).stat().st_size
+        except OSError:
+            pass
+    return total
+
+
 def save_upload(
     upload: UploadFile,
     subdir: str,
@@ -66,11 +92,20 @@ def save_upload(
     if not raw:
         raise HTTPException(422, "The photo was empty. Please try again.")
     if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "That photo is too big. Please choose one under 20 MB.")
+        raise HTTPException(
+            413, f"That photo is too big. Please choose one under {MAX_UPLOAD_BYTES // (1024 * 1024)} MB."
+        )
+    pixel_limit = settings.max_image_megapixels * 1_000_000
     try:
         with Image.open(io.BytesIO(raw)) as opened:
+            if opened.width * opened.height > pixel_limit:  # checked before decoding: "decompression bombs"
+                raise HTTPException(
+                    422, "That picture is enormous. Please choose a normal photo (under about 40 megapixels)."
+                )
             image = ImageOps.exif_transpose(opened).convert("RGB")  # phones store rotation in EXIF
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise HTTPException(
             422, "That file is not a picture we can use. Please choose a photo (JPG or PNG)."
         )
@@ -89,6 +124,32 @@ def save_upload(
     return rel
 
 
+def store_photo(
+    db: Session,
+    user: User,
+    upload: UploadFile,
+    kind: str,
+    stem: str,
+    *,
+    freed_bytes: int = 0,
+) -> tuple[str, int]:
+    """Rate-limit, check disk, save, and check the account's allowance. Returns (path, bytes on disk).
+
+    `freed_bytes` is what a replaced photo gives back. If the account would go over its allowance the
+    new files are removed again and nothing is left behind.
+    """
+    quota.check_upload_allowed(user)
+    max_px, quality = get_photo_settings(db)
+    rel = save_upload(upload, f"u{user.id}/{kind}", stem, max_px=max_px, quality=quality)
+    size = stored_size(rel)
+    try:
+        quota.ensure_room_for(db, user, size, freed_bytes)
+    except HTTPException:
+        delete_files(rel)
+        raise
+    return rel, size
+
+
 def delete_files(rel: str | None) -> None:
     if not rel:
         return
@@ -102,4 +163,4 @@ def file_response(rel: str | None, thumb: bool = False) -> FileResponse:
     path = settings.media_dir / (thumb_rel(rel) if thumb else rel)
     if not path.is_file():
         raise HTTPException(404, "The photo file is missing.")
-    return FileResponse(path, media_type="image/jpeg", headers=_CACHE_FOREVER)
+    return FileResponse(path, media_type="image/jpeg", headers=_PRIVATE_CACHE)

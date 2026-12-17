@@ -1,8 +1,3 @@
-from sqlalchemy import inspect, text
-from sqlmodel import create_engine
-from sqlmodel.pool import StaticPool
-
-from app.database import ensure_floor_columns, ensure_location_columns
 from tests.test_locations import make
 
 
@@ -201,20 +196,6 @@ def test_plan_validation(client):
     rooms = {r["id"]: r for r in client.get("/api/locations", params={"parent_id": "null"}).json()}
     assert (rooms[bed["id"]]["plan_x"], rooms[kit["id"]]["plan_x"]) == (0, 8)
 
-
-def test_old_database_gains_plan_columns():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    with engine.begin() as conn:
-        conn.execute(text("CREATE TABLE location (id INTEGER PRIMARY KEY, name VARCHAR, map_row INTEGER)"))
-        conn.execute(text("CREATE TABLE floor (id INTEGER PRIMARY KEY, name VARCHAR, level INTEGER, stairs_x INTEGER, stairs_y INTEGER)"))
-    ensure_location_columns(engine)
-    ensure_floor_columns(engine)
-    cols = {c["name"] for c in inspect(engine).get_columns("location")}
-    assert {"floor_id", "plan_unplaced", "plan_x", "plan_y", "plan_w", "plan_h", "plan_rot", "door_side", "door_offset", "doors_json", "map_col"} <= cols
-    floor_cols = {c["name"] for c in inspect(engine).get_columns("floor")}
-    assert "stairs_json" in floor_cols
-    ensure_location_columns(engine)  # running twice is harmless
-    ensure_floor_columns(engine)
 
 
 def test_room_interior_furniture_and_door_widths(client):

@@ -1,6 +1,6 @@
-import { api, mediaUrl } from "./api.js?v=15";
-import { homeScope } from "./homes.js?v=15";
-import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=15";
+import { api, mediaUrl } from "./api.js?v=16";
+import { homeScope } from "./homes.js?v=16";
+import { button, emptyState, h, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=16";
 
 const singleId = Number(params.get("id")) || null;
 const { main } = mountShell({

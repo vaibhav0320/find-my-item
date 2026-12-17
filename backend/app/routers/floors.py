@@ -3,7 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlmodel import Session, func, select
 
-from ..database import get_session
+from ..services.auth import get_session
 from ..models import Floor
 from ..schemas import FloorCreate, FloorOut, FloorStair, FloorUpdate
 from ..services.floors import GRID_H, GRID_W, default_floor, rects_overlap, rooms_on_floor, stair_dims

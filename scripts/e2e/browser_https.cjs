@@ -14,6 +14,8 @@ const WEB = `https://${HOST}:${WEB_PORT}`;
 const API = `https://${HOST}:${API_PORT}`;
 const SETUP = `http://${HOST}:${SETUP_PORT}`;
 const CA = fs.readFileSync(process.env.E2E_CA);
+const EMAIL = process.env.E2E_EMAIL || "demo@example.com";
+const PASSWORD = process.env.E2E_PASSWORD || "tulsi-garden-1";
 const SHOTS = process.env.E2E_SHOTS || "/tmp/fmi_e2e_shots";
 fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -22,10 +24,12 @@ const results = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // GET without following redirects. `agent` decides how the certificate is judged.
+let TOKEN = ""; // the demo account's session, for the Node-side API calls below
 const get = (url, options = {}) =>
   new Promise((resolve, reject) => {
     const lib = url.startsWith("https") ? https : http;
-    lib.get(url, { agent: false, ...options }, (res) => {
+    const headers = TOKEN && url.startsWith(API) ? { Authorization: `Bearer ${TOKEN}` } : {};
+    lib.get(url, { agent: false, headers, ...options }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
@@ -74,6 +78,20 @@ const get = (url, options = {}) =>
     expect(ok, `no ${sel} containing "${text}"`);
   };
 
+  await step("sign in over https (cookie + token), as a phone would", async () => {
+    await go(`${WEB}/login.html`, "#login-email");
+    await page.type("#login-email", EMAIL);
+    await page.type("#login-password", PASSWORD);
+    await clickText("button", "Sign in");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await page.waitForSelector(".tile", { timeout: 8000 });
+    TOKEN = await page.evaluate(() => localStorage.getItem("fmi_auth_token") || "");
+    expect(TOKEN, "no session token kept");
+    const cookies = await page.cookies(API);
+    const session = cookies.find((c) => c.name === "fmi_session");
+    expect(session && session.httpOnly && session.secure, "session cookie must be HttpOnly + Secure over https: " + JSON.stringify(session));
+  });
+
   await step("the app loads over https and its API calls work (no mixed content)", async () => {
     await go(`${WEB}/index.html`, ".tile");
     expect(await page.evaluate(() => location.protocol === "https:" && window.isSecureContext), "page is not a secure context");
@@ -119,6 +137,15 @@ const get = (url, options = {}) =>
     expect(loc.qr_url && loc.scan_url, "urls missing");
     const hop = await get(`${API}${loc.scan_url}`, { ca: CA });
     expect(hop.status === 302 && hop.headers.location.startsWith(`${WEB}/location.html?id=7`), `redirect: ${hop.status} ${hop.headers.location}`);
+    // Signed out, the same label sends you to sign in first and then on to the place.
+    const saved = TOKEN;
+    TOKEN = "";
+    const anon = await get(`${API}${loc.scan_url}`, { ca: CA });
+    TOKEN = saved;
+    expect(anon.status === 302 && anon.headers.location.includes("login.html?scan=BED-L1"), `signed-out redirect: ${anon.status} ${anon.headers.location}`);
+    // Security headers reach the browser.
+    const hdr = (await get(`${API}/api/health`, { ca: CA })).headers;
+    expect(hdr["strict-transport-security"] && hdr["x-content-type-options"] === "nosniff", "security headers missing on the API");
   });
 
   await step("phone setup page (plain http) explains the steps and hands out only the public CA", async () => {
@@ -139,5 +166,6 @@ const get = (url, options = {}) =>
   console.log(results.join("\n"));
   const uniq = [...new Set(problems)];
   console.log(uniq.length ? "\nBROWSER PROBLEMS:\n" + uniq.join("\n") : "\nNo console errors, page errors or failed requests.");
-  process.exit(results.some((r) => r.startsWith("FAIL")) ? 1 : 0);
+  const cspBroken = uniq.some((p) => /content security policy/i.test(p));
+  process.exit(results.some((r) => r.startsWith("FAIL")) || cspBroken ? 1 : 0);
 })();

@@ -4,16 +4,18 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlmodel import Session, col, func, or_, select
 
-from ..database import get_session
-from ..models import Item, Location, Photo
+from ..services.auth import current_user, get_session
+from ..config import settings
+from ..models import Item, Location, Photo, User
 from ..schemas import ItemBulkCreate, ItemCreate, ItemMove, ItemOut, ItemUpdate
-from ..services.photos import delete_files, get_photo_settings, save_upload
+from ..services.photos import delete_files, store_photo
+from ..services.quota import ensure_items_room
 from ..services.homes import apply_item_destination, item_effective_home_id, resolve_home_id, root_home_id
 from ..services.serialize import item_out, join_tags
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
-MAX_PHOTOS_PER_ITEM = 10
+MAX_PHOTOS_PER_ITEM = settings.max_photos_per_item
 
 
 def _get_or_404(session: Session, item_id: int) -> Item:
@@ -74,6 +76,7 @@ def list_items(
 
 @router.post("", response_model=ItemOut, status_code=201)
 def create_item(body: ItemCreate, session: Session = Depends(get_session)):
+    ensure_items_room(session)
     hid = resolve_home_id(session, body.home_id)
     loc_id = body.location_id
     if loc_id is not None:
@@ -100,6 +103,7 @@ def create_item(body: ItemCreate, session: Session = Depends(get_session)):
 @router.post("/bulk", response_model=list[ItemOut], status_code=201)
 def bulk_create_items(body: ItemBulkCreate, session: Session = Depends(get_session)):
     """Create many items in one place (or unplaced / adhoc) in a single transaction. Result order = request order."""
+    ensure_items_room(session, len(body.items))
     hid = resolve_home_id(session, body.home_id)
     loc_id = body.location_id
     if loc_id is not None:
@@ -182,6 +186,7 @@ def add_item_photo(
     item_id: int,
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
+    user: User = Depends(current_user),
 ):
     item = _get_or_404(session, item_id)
     count = session.exec(
@@ -189,9 +194,8 @@ def add_item_photo(
     ).one()
     if count >= MAX_PHOTOS_PER_ITEM:
         raise HTTPException(409, f"An item can have up to {MAX_PHOTOS_PER_ITEM} photos.")
-    max_px, quality = get_photo_settings(session)
-    rel = save_upload(file, "items", str(item.id), max_px=max_px, quality=quality)
-    session.add(Photo(item_id=item.id, file_path=rel))
+    rel, size = store_photo(session, user, file, "items", str(item.id))
+    session.add(Photo(item_id=item.id, file_path=rel, bytes=size))
     session.commit()
     return item_out(session, item)
 

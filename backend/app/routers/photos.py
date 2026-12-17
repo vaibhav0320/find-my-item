@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse
 from sqlmodel import Session
 
-from ..database import get_session
+from ..services.auth import get_session
 from ..models import Photo
 from ..services.photos import delete_files, file_response
 

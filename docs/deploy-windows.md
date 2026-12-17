@@ -74,13 +74,10 @@ FMI_PUBLIC_FRONTEND_URL=http://192.168.1.20:8080
 
 Use your laptop’s real address from step 4.2 below — not `localhost`.
 
-- **Outside-home password** (only if you later expose the app on the internet via a tunnel or cloud):
-
-```ini
-FMI_AUTH_PASSWORD=your-household-password
-```
-
-On home Wi‑Fi the default `FMI_AUTH_MODE=home_bypass` does not ask for a password.
+- **Accounts.** Everybody signs in with an e-mail address and password (sign-up needs a 6-digit code by e-mail). On your own laptop the
+  default `FMI_MAIL_BACKEND=console` just prints that e-mail in the backend window, so you can copy the code from there. Or skip the
+  e-mail step for family: `cd backend` then `..\.venv\Scripts\python scripts\manage_users.py create mum@example.com "a good password"`.
+  To send real e-mail (needed before inviting anyone else) see **Accounts, e-mail codes & limits** in `backend/.env.example`.
 
 ---
 
@@ -237,7 +234,7 @@ C:\find-my-item\backend\data\     (SQLite database)
 C:\find-my-item\backend\media\    (photos)
 ```
 
-Or use **Home → Save a backup copy** in the app.
+Each person can also use **menu → My account → Download my data** (a zip of their own places, items and photos; the folders above hold everyone's).
 
 Do **not** share or upload:
 
@@ -279,15 +276,16 @@ For HTTPS tasks, add the same `$env:FMI_HTTPS` / `--ssl-certfile` / `--https` fl
 
 ## 9. Later: move to a cloud provider
 
-The repo is ready for Docker (single port, password on public internet). On the cloud machine (Linux is usual):
+The repo is ready for Docker (single port, accounts with e-mail codes). On the cloud machine (Linux is usual):
 
 ```bash
-FMI_AUTH_PASSWORD="your-home-password" docker compose up -d --build
+FMI_SMTP_HOST=smtp.gmail.com FMI_SMTP_USER=you@gmail.com FMI_SMTP_PASSWORD="app-password" docker compose up -d --build
 ```
 
-See the main [README](../README.md) section **Outside-home password & Cloud / Docker deployment**. Export a backup from Windows first, then restore on the new host.
+See the main [README](../README.md) section **Accounts, security & Cloud / Docker deployment**. Use **My account › Download my data**
+first to keep a copy of what you have (the new server starts with an empty database and you create a fresh account there).
 
-**Free access from outside without moving data:** run on this laptop and add a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) or Tailscale — set `FMI_AUTH_PASSWORD` first.
+**Free access from outside without moving data:** run on this laptop and add a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) or Tailscale — first set up real e-mail (`FMI_MAIL_BACKEND=smtp`) so people can finish signing up.
 
 ---
 

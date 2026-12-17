@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from fastapi.responses import FileResponse
 from sqlmodel import Session, col, func, select
 
-from ..database import get_session
-from ..models import Floor, Item, Location
+from ..services.auth import current_user, get_session
+from ..models import Floor, Item, Location, User
 from ..schemas import (
     ItemOut,
     LocationCreate,
@@ -22,7 +22,8 @@ from ..services.floors import (
 )
 from ..services.homes import default_home, get_home_or_404, resolve_home_id, root_home_id
 from ..services.codes import next_child_code, parse_code, room_code
-from ..services.photos import delete_files, file_response, get_photo_settings, save_upload
+from ..services.photos import delete_files, file_response, store_photo
+from ..services.quota import ensure_places_room
 from ..services.qr import make_qr_png, scan_url
 from ..services.serialize import item_out, location_detail, location_out
 from ..services.tree import descendant_ids, find_by_token_or_code
@@ -273,6 +274,7 @@ def find_by_code(code: str, session: Session = Depends(get_session)):
 
 @router.post("", response_model=LocationDetail, status_code=201)
 def create_location(body: LocationCreate, session: Session = Depends(get_session)):
+    ensure_places_room(session)
     if body.parent_id is None:
         hid = resolve_home_id(session, body.home_id)
         loc = Location(
@@ -312,6 +314,7 @@ def restore_location(body: LocationRestore, session: Session = Depends(get_sessi
     Parents must come back first (BED, then BED-1, then BED-1.1). New places still get
     "highest + 1" codes, so a restored code is never handed out twice.
     """
+    ensure_places_room(session)
     parsed = parse_code(body.code)
     if parsed is None:
         raise HTTPException(422, "That is not one of our label codes.")
@@ -362,7 +365,7 @@ def location_qr(
     return Response(
         content=make_qr_png(scan_url(loc), box_size),
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
@@ -371,12 +374,14 @@ def set_location_photo(
     location_id: int,
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
+    user: User = Depends(current_user),
 ):
     """Add or replace the single photo of a room / cabinet."""
     loc = _get_or_404(session, location_id)
-    max_px, quality = get_photo_settings(session)
-    new_path = save_upload(file, "locations", str(loc.id), max_px=max_px, quality=quality)
-    old_path, loc.photo_path = loc.photo_path, new_path
+    new_path, size = store_photo(
+        session, user, file, "locations", str(loc.id), freed_bytes=loc.photo_bytes
+    )
+    old_path, loc.photo_path, loc.photo_bytes = loc.photo_path, new_path, size
     session.add(loc)
     session.commit()
     session.refresh(loc)
@@ -387,7 +392,7 @@ def set_location_photo(
 @router.delete("/{location_id}/photo", response_model=LocationDetail)
 def remove_location_photo(location_id: int, session: Session = Depends(get_session)):
     loc = _get_or_404(session, location_id)
-    old_path, loc.photo_path = loc.photo_path, None
+    old_path, loc.photo_path, loc.photo_bytes = loc.photo_path, None, 0
     session.add(loc)
     session.commit()
     session.refresh(loc)

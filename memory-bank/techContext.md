@@ -22,5 +22,8 @@
 - Background servers started from a tool call die when that call's shell exits: start them as their own
   background command (`block_until_ms: 0`) and test from a separate call.
 - `backend/tests/test_https.py` opens real local TLS sockets: under the Cursor sandbox run pytest with `all` permission.
-- Docker / Cloud PaaS: `Dockerfile` + `docker-compose.yml` + `.dockerignore` run non-root Python 3.13-slim on `${PORT:-8000}` with `FMI_SERVE_FRONTEND=1`, `FMI_AUTH_MODE=always`, and persistent `/data` volume (`app.db` + `media/`).
+- Docker / Cloud PaaS: `Dockerfile` + `docker-compose.yml` + `.dockerignore` run non-root Python 3.13-slim on `${PORT:-8000}` with `FMI_SERVE_FRONTEND=1`, `FMI_MAIL_BACKEND=smtp` (set `FMI_SMTP_*` at run time) and a persistent `/data` volume (`app.db` + `media/`).
 - E2E note: in non-interactive shells, prepend `/opt/homebrew/bin` (or NVM node bin) to `PATH` before `scripts/e2e/run.sh`; never name a non-confirmation dialog `.sheet` (E2E's MutationObserver auto-clicks `.sheet`).
+- Accounts: tests use fixtures `client` (alice@example.com), `other_client` (bob), `anon`, `outbox` (mail file) from `tests/conftest.py`; passwords hash with `SCRYPT_N=2**10` in tests (2**15 in production). 262 backend tests.
+- E2E (`scripts/e2e/run.sh`) creates a throwaway DB, makes `demo@example.com` via `manage_users.py create`, runs the servers with `FMI_MAIL_BACKEND=file` (the node test reads the code from `E2E_MAIL_FILE`) and fails the run on any Content-Security-Policy violation. `scripts/serve_frontend.py --api-port` sets the API origin allowed by the page CSP.
+- Never log or print codes/tokens (only the `console` mail backend shows a code, deliberately, for development).

@@ -55,12 +55,12 @@ def test_scan_link_redirects_to_frontend_page(client):
 def test_old_token_labels_still_work(client):
     from sqlmodel import select
 
-    from app.database import get_session
+    from app.database import get_db
     from app.main import app
     from app.models import Location
 
     bed = make(client, "Bedroom")
-    session = next(app.dependency_overrides[get_session]())
+    session = next(app.dependency_overrides[get_db]())
     token = session.exec(select(Location.qr_token).where(Location.id == bed["id"])).one()
     res = client.get(f"/l/{token}", follow_redirects=False)
     assert res.status_code == 302

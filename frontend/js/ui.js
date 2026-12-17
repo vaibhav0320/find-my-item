@@ -1,14 +1,27 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=15";
-import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=15";
+import { api, mediaUrl } from "./api.js?v=16";
+import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=16";
+
+// `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
+// so user text can never be turned into markup by accident.
+const SVG_ONLY = /^<svg[\s>][\s\S]*<\/svg>$/;
+const SVG_FORBIDDEN = /<script|<foreignObject|<iframe|\son[a-z]+\s*=|javascript:|<a[\s>]|href\s*=/i;
+function trustedSvg(markup) {
+  if (typeof markup !== "string" || !SVG_ONLY.test(markup.trim()) || SVG_FORBIDDEN.test(markup)) {
+    throw new Error("html: only accepts static <svg> markup.");
+  }
+  return markup;
+}
 
 export function h(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
     if (value === null || value === undefined || value === false) continue;
     if (key === "class") node.className = value;
-    else if (key === "html") node.innerHTML = value; // only used for our own static SVG strings
+    else if (key === "html") node.innerHTML = trustedSvg(value);
+    // The page policy (CSP) forbids style="" attributes, but setting styles through the DOM is allowed.
+    else if (key === "style" && typeof value === "string") node.style.cssText = value;
     else if (key.startsWith("on") && typeof value === "function")
       node.addEventListener(key.slice(2).toLowerCase(), value);
     else node.setAttribute(key, value === true ? "" : value);
@@ -633,7 +646,9 @@ function textSizeControl() {
 
 function burgerMenuControl() {
   let open = false;
-  const isAdminPage = /(?:^|\/)admin\.html$/i.test(location.pathname);
+  const path = location.pathname;
+  const isPage = (name) => new RegExp(`(?:^|/)${name}\\.html$`, "i").test(path);
+  const whoSlot = h("div", { class: "burger-who muted small", hidden: true });
   const signOutSlot = h("div", {});
 
   const closeMenu = () => {
@@ -683,50 +698,50 @@ function burgerMenuControl() {
     icon("menu", 22),
   );
 
+  const menuLink = (href, iconName, label, active) =>
+    h(
+      "a",
+      { class: "burger-item" + (active ? " active" : ""), role: "menuitem", href, onclick: closeMenu },
+      icon(iconName, 20),
+      h("span", {}, label),
+    );
+
   const popup = h(
     "div",
     { class: "burger-popup", role: "menu", hidden: true },
-    h(
-      "a",
-      {
-        class: "burger-item" + (isAdminPage ? " active" : ""),
-        role: "menuitem",
-        href: "admin.html",
-        onclick: closeMenu,
-      },
-      icon("settings", 20),
-      h("span", {}, "Admin"),
-    ),
+    whoSlot,
+    menuLink("account.html", "key", "My account", isPage("account")),
+    menuLink("admin.html", "settings", "Settings", isPage("admin")),
     signOutSlot,
+  );
+
+  fill(
+    signOutSlot,
+    h(
+      "button",
+      {
+        type: "button",
+        class: "burger-item danger",
+        role: "menuitem",
+        onclick: async () => {
+          closeMenu();
+          const ok = await confirmSheet("Sign out on this device?", { confirmLabel: "Sign out" });
+          if (!ok) return;
+          await api.auth.logout();
+          location.replace("login.html");
+        },
+      },
+      icon("lock", 20),
+      h("span", {}, "Sign out"),
+    ),
   );
 
   api.auth
     .status()
     .then((st) => {
-      if (st && !st.home_network && st.authenticated) {
-        fill(
-          signOutSlot,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "burger-item danger",
-              role: "menuitem",
-              onclick: async () => {
-                closeMenu();
-                const ok = await confirmSheet(
-                  "Sign out on this device? You will need your home password next time.",
-                  { confirmLabel: "Sign out" },
-                );
-                if (!ok) return;
-                await api.auth.logout();
-                location.replace("login.html");
-              },
-            },
-            icon("lock", 20),
-            h("span", {}, "Sign out"),
-          ),
-        );
+      if (st && st.authenticated && st.email) {
+        whoSlot.textContent = st.email;
+        whoSlot.hidden = false;
       }
     })
     .catch(() => {});
@@ -755,7 +770,7 @@ function homeSwitcherBar() {
   return wrap;
 }
 
-export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home", hideTabs = false }) {
+export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home", hideTabs = false, homeSwitcher = true }) {
   const header = document.getElementById("header");
   const main = document.getElementById("main");
   const nav = document.getElementById("nav");
@@ -787,7 +802,7 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
       ),
     ),
     h("h1", {}, title),
-    hideTabs ? null : homeSwitcherBar(),
+    hideTabs || !homeSwitcher ? null : homeSwitcherBar(),
     crumbs && crumbs.length
       ? h(
           "nav",

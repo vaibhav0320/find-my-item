@@ -1,5 +1,5 @@
 // Which property (city flat, beach house, ...) is active on this device.
-import { api } from "./api.js?v=15";
+import { api } from "./api.js?v=16";
 
 const ACTIVE_HOME_KEY = "fmi_active_home_id";
 let homesCache = null;

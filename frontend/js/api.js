@@ -31,6 +31,31 @@ export function setAuthToken(token) {
 
 export function clearAuthToken() {
   setAuthToken("");
+  forgetActiveHome();
+}
+
+// The "which home am I looking at" choice belongs to one account, so it never carries over to the next one.
+function forgetActiveHome() {
+  try {
+    localStorage.removeItem("fmi_active_home_id");
+  } catch {
+    /* storage unavailable: nothing to forget */
+  }
+}
+
+// The session cookie does the work when the page and the API share one address. Only the two-server
+// home setup (page on :8080, API on :8000) needs the token for <img> and download links, so only then
+// is it kept in this browser's storage.
+async function rememberToken(out) {
+  forgetActiveHome();
+  if (out?.token && API_BASE) setAuthToken(out.token);
+  // Home ids are per account (not always 1), so start on this account's first home.
+  try {
+    const homes = await request("/api/homes", { redirectOnAuth: false });
+    if (Array.isArray(homes) && homes.length) localStorage.setItem("fmi_active_home_id", String(homes[0].id));
+  } catch {
+    /* the pages pick a home themselves if this did not work */
+  }
 }
 
 const APP_SETTINGS_KEY = "fmi_app_settings";
@@ -102,13 +127,14 @@ export function mediaUrl(path) {
   return `${API_BASE}${path}${sep}auth=${encodeURIComponent(token)}`;
 }
 
-function isLoginPage() {
-  return /(?:^|\/)login\.html$/i.test(location.pathname);
+// Pages that work without being signed in (no redirect to the sign-in page while on them).
+function isPublicPage() {
+  return /(?:^|\/)(?:login|signup|verify|forgot)\.html$/i.test(location.pathname);
 }
 
 function redirectToLogin() {
   clearAuthToken();
-  if (isLoginPage()) return;
+  if (isPublicPage()) return;
   const page = (location.pathname.split("/").pop() || "index.html") + location.search;
   location.replace(`login.html?next=${encodeURIComponent(page)}`);
 }
@@ -134,7 +160,7 @@ async function request(path, { method = "GET", body, redirectOnAuth = true } = {
   if (!res.ok) {
     const isAuthEndpoint = path.startsWith("/api/auth/");
     if (redirectOnAuth && !isAuthEndpoint && (res.status === 401 || res.status === 403)) {
-      if (!isLoginPage()) {
+      if (!isPublicPage()) {
         redirectToLogin();
         return new Promise(() => {}); // wait quietly while the browser opens login.html
       }
@@ -167,14 +193,28 @@ export const api = {
     },
   },
   auth: {
+    // -> { authenticated, email, signups_open }  (never fails because you are signed out)
     status: () => request("/api/auth/status", { redirectOnAuth: false }),
-    login: async ({ password, remember = true }) => {
+    // -> { email, storage_used_bytes, storage_limit_bytes, items, items_limit, places, ... }
+    me: () => request("/api/auth/me", { redirectOnAuth: false }),
+    // Step 1: emails a 6-digit code. Nothing is created until verify().
+    signup: ({ email, password }) =>
+      request("/api/auth/signup", { method: "POST", body: { email, password }, redirectOnAuth: false }),
+    resend: ({ email }) =>
+      request("/api/auth/resend", { method: "POST", body: { email }, redirectOnAuth: false }),
+    // Step 2: the code creates the account and signs you in.
+    verify: async ({ email, code }) => {
+      const out = await request("/api/auth/verify", { method: "POST", body: { email, code }, redirectOnAuth: false });
+      await rememberToken(out);
+      return out;
+    },
+    login: async ({ email, password, remember = true }) => {
       const out = await request("/api/auth/login", {
         method: "POST",
-        body: { password, remember },
+        body: { email, password, remember },
         redirectOnAuth: false,
       });
-      if (out?.token) setAuthToken(out.token);
+      await rememberToken(out);
       return out;
     },
     logout: async () => {
@@ -184,17 +224,25 @@ export const api = {
         clearAuthToken();
       }
     },
-    setPassword: async ({ current_password = null, new_password }) => {
+    forgot: ({ email }) =>
+      request("/api/auth/forgot", { method: "POST", body: { email }, redirectOnAuth: false }),
+    reset: ({ email, code, new_password }) =>
+      request("/api/auth/reset", { method: "POST", body: { email, code, new_password }, redirectOnAuth: false }),
+    changePassword: async ({ current_password, new_password }) => {
       const out = await request("/api/auth/password", {
-        method: "PUT",
+        method: "POST",
         body: { current_password, new_password },
         redirectOnAuth: false,
       });
-      if (out?.token) setAuthToken(out.token);
+      await rememberToken(out);
       return out;
     },
+    deleteAccount: async ({ password }) => {
+      await request("/api/auth/account", { method: "DELETE", body: { password }, redirectOnAuth: false });
+      clearAuthToken();
+    },
   },
-  // A plain link: the browser downloads the zip (database + photos).
+  // A plain link: the browser downloads a zip with your data (data.json) and your photos.
   backupUrl: () => mediaUrl("/api/backup"),
   homes: {
     list: () => request("/api/homes"),

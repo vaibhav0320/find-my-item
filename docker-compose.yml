@@ -4,14 +4,19 @@ services:
     ports:
       - "${PORT:-8000}:8000"
     environment:
-      # Set your household password here (required on cloud / public internet):
-      FMI_AUTH_PASSWORD: "${FMI_AUTH_PASSWORD:-}"
-      # "always" = safe default for cloud VPS / Docker PaaS.
-      # Change to "home_bypass" ONLY if running on your home network with host networking or direct LAN routing.
-      FMI_AUTH_MODE: "${FMI_AUTH_MODE:-always}"
-      # Optional: static public IP of your home Wi-Fi to skip the password when hosted in the cloud:
-      FMI_HOME_IPS: "${FMI_HOME_IPS:-}"
       FMI_SERVE_FRONTEND: "1"
+      # Sign-up codes are e-mailed, so an SMTP account is required (Gmail: use an "App password").
+      FMI_MAIL_BACKEND: "${FMI_MAIL_BACKEND:-smtp}"
+      FMI_MAIL_FROM: "${FMI_MAIL_FROM:-Find My Item <no-reply@example.com>}"
+      FMI_SMTP_HOST: "${FMI_SMTP_HOST:-}"
+      FMI_SMTP_PORT: "${FMI_SMTP_PORT:-587}"
+      FMI_SMTP_USER: "${FMI_SMTP_USER:-}"
+      FMI_SMTP_PASSWORD: "${FMI_SMTP_PASSWORD:-}"
+      # Put the site behind HTTPS (reverse proxy) and name it here so other host names are refused.
+      FMI_ALLOWED_HOSTS: "${FMI_ALLOWED_HOSTS:-}"
+      # Per-account limits (defaults shown).
+      FMI_USER_QUOTA_MB: "${FMI_USER_QUOTA_MB:-200}"
+      FMI_MAX_USERS: "${FMI_MAX_USERS:-500}"
     volumes:
       - fmi_data:/data
     restart: unless-stopped
