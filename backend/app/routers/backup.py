@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from sqlmodel import Session, select
 from starlette.background import BackgroundTask
 
+from .. import scope
 from ..config import settings
 from ..models import Floor, Home, Item, Location, Photo, User
 from ..services.auth import current_user, get_session
@@ -22,14 +23,19 @@ _TABLES = (("homes", Home), ("floors", Floor), ("places", Location), ("items", I
 
 @router.get("")
 def download_export(session: Session = Depends(get_session), user: User = Depends(current_user)):
-    """A zip with this account's data (`data.json`) and its photos. Other accounts are never included."""
+    """A zip with the data (`data.json`) and photos of the homes this person administers.
+
+    Homes where they are only an editor or viewer are not included: that data belongs to the home's people.
+    """
+    admin_homes = [hid for hid, role in session.info[scope.ROLES_KEY].items() if role == "admin"]
     data: dict = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "account": user.email,
     }
     media_files: list[str] = []
     for key, model in _TABLES:
-        rows = session.exec(select(model).order_by(model.id)).all()
+        column = model.id if model is Home else model.home_id
+        rows = session.exec(select(model).where(column.in_(admin_homes)).order_by(model.id)).all()
         data[key] = [r.model_dump(mode="json", exclude={"owner_id"}) for r in rows]
         for row in rows:
             rel = getattr(row, "photo_path", None) or getattr(row, "file_path", None)

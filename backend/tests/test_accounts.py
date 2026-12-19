@@ -55,7 +55,7 @@ def test_full_signup_flow_signs_in_and_makes_a_first_home(anon, outbox):
     assert homes.status_code == 200
     assert [h["name"] for h in homes.json()] == ["My home"]
     assert anon.get("/api/auth/status").json() == {
-        "authenticated": True, "email": EMAIL, "signups_open": True,
+        "authenticated": True, "email": EMAIL, "signups_open": True, "is_superadmin": False,
     }
 
 

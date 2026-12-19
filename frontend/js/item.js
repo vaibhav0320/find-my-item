@@ -1,9 +1,9 @@
-import { api, mediaUrl } from "./api.js?v=16";
-import { adoptHomeFromRecord } from "./homes.js?v=16";
-import { homeMinimap } from "./minimap.js?v=16";
+import { api, mediaUrl } from "./api.js?v=19";
+import { adoptHomeFromRecord } from "./homes.js?v=19";
+import { homeMinimap } from "./minimap.js?v=19";
 import {
   button, codeChip, confirmSheet, errorBox, fileButton, fill, formatItemPath, h, mountShell, openPhotoSheet, params, plural, showError, thumb,
-} from "./ui.js?v=16";
+} from "./ui.js?v=19";
 
 const id = Number(params.get("id"));
 const { main } = mountShell({ title: "Loading…" });

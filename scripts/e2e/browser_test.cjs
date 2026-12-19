@@ -55,6 +55,60 @@ const emailedCode = async (to, purpose) => {
   throw new Error(`no ${purpose} email for ${to}`);
 };
 
+
+// A tiny .glb: a box w x h x d (metres) textured with a JPEG, standing on y = 0, front facing +Z.
+const makeGlb = (w, h, d, jpeg) => {
+  const pos = [], nor = [], uv = [], idx = [];
+  const faces = [
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+    [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  ];
+  const size = [w, h, d];
+  for (const [n, u, v] of faces) {
+    const base = pos.length / 3;
+    for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      for (let k = 0; k < 3; k++) pos.push((n[k] * 0.5 + u[k] * 0.5 * su + v[k] * 0.5 * sv) * size[k] + (k === 1 ? h / 2 : 0));
+      nor.push(...n);
+      uv.push((su + 1) / 2, 1 - (sv + 1) / 2);
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  const pad4 = (b) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4)]);
+  const f32 = (a) => Buffer.from(new Float32Array(a).buffer);
+  const parts = [f32(pos), f32(nor), f32(uv), pad4(Buffer.from(new Uint16Array(idx).buffer)), pad4(jpeg)];
+  const offsets = [];
+  let at = 0;
+  for (const b of parts) { offsets.push(at); at += b.length; }
+  const bin = Buffer.concat(parts);
+  const min = [-w / 2, 0, -d / 2], max = [w / 2, h, d / 2];
+  const json = {
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.9 } }],
+    textures: [{ source: 0 }], images: [{ bufferView: 4, mimeType: "image/jpeg" }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: offsets[0], byteLength: pos.length * 4, target: 34962 },
+      { buffer: 0, byteOffset: offsets[1], byteLength: nor.length * 4, target: 34962 },
+      { buffer: 0, byteOffset: offsets[2], byteLength: uv.length * 4, target: 34962 },
+      { buffer: 0, byteOffset: offsets[3], byteLength: idx.length * 2, target: 34963 },
+      { buffer: 0, byteOffset: offsets[4], byteLength: jpeg.length },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 24, type: "VEC3", min, max },
+      { bufferView: 1, componentType: 5126, count: 24, type: "VEC3" },
+      { bufferView: 2, componentType: 5126, count: 24, type: "VEC2" },
+      { bufferView: 3, componentType: 5123, count: 36, type: "SCALAR" },
+    ],
+  };
+  let js = Buffer.from(JSON.stringify(json));
+  js = Buffer.concat([js, Buffer.alloc((4 - (js.length % 4)) % 4, 0x20)]);
+  const head = Buffer.alloc(12);
+  head.writeUInt32LE(0x46546c67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + js.length + 8 + bin.length, 8);
+  const ch = (len, type) => { const b = Buffer.alloc(8); b.writeUInt32LE(len, 0); b.writeUInt32LE(type, 4); return b; };
+  return Buffer.concat([head, ch(js.length, 0x4e4f534a), js, ch(bin.length, 0x004e4942), bin]);
+};
+
 let browser;
 const shutdown = async (code) => {
   log("E2E shutting down (closing Chrome)…");
@@ -77,7 +131,7 @@ const totalTimer = setTimeout(() => {
   browser = await puppeteer.launch({
     executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    args: ["--no-sandbox", "--disable-dev-shm-usage", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
   });
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
@@ -113,7 +167,7 @@ const totalTimer = setTimeout(() => {
   });
   page.on("response", (r) => {
     if (r.status() >= 400 && !r.url().includes("favicon")) {
-      if (allowAuth401 && (r.status() === 401 || (r.status() === 400 && r.url().includes("/api/auth/")))) return;
+      if (allowAuth401 && (r.status() === 401 || (r.status() === 400 && (r.url().includes("/api/auth/") || r.url().includes("/api/admin/"))))) return;
       problems.push(`HTTP ${r.status()} ${r.url()}`);
     }
   });
@@ -131,6 +185,10 @@ const totalTimer = setTimeout(() => {
     } catch (e) {
       results.push("FAIL  " + name + " -> " + e.message.split("\n")[0]);
       log(`✗ ${name} (${Date.now() - t0}ms): ${e.message.split("\n")[0]}`);
+      try {
+        log(`  page at failure: ${page.url()}`);
+        await page.screenshot({ path: `${SHOTS}/FAIL-${results.length}.png`, fullPage: false });
+      } catch { /* the page may be gone */ }
     }
   };
   const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
@@ -146,7 +204,9 @@ const totalTimer = setTimeout(() => {
     await page.goto(BASE + "/" + path);
     if (sel) await page.waitForSelector(sel, { timeout: 8000 });
     await sleep(350);
-    const junk = await page.evaluate(() => (document.body.innerText.match(/\bnull\b|\[object|undefined|\bNaN\b/g) || []));
+    const scan = () => page.evaluate(() => (document.body.innerText.match(/\bnull\b|\[object|undefined|\bNaN\b/g) || []));
+    // Signed-out visitors are redirected while we look: if the page was replaced under us, look again.
+    const junk = await scan().catch(async () => { await sleep(900); return scan(); });
     if (junk.length) problems.push(`stray text ${JSON.stringify(junk)} on ${path}`);
   };
   const clickText = async (sel, text) => {
@@ -159,6 +219,14 @@ const totalTimer = setTimeout(() => {
   await step("sign in with email + password (demo account)", async () => {
     allowAuth401 = true; // opening a page while signed out first asks the API, which says "not signed in"
     await go("index.html");
+    // Signed out: the front door shows the landing page, which lists the features and links to sign-in.
+    await page.waitForFunction(() => location.pathname.endsWith("welcome.html"), { timeout: 10000 });
+    await page.waitForSelector(".lp-card", { timeout: 8000 });
+    expect((await page.$$(".lp-card")).length >= 8, "landing page should showcase at least 8 feature cards");
+    expect((await page.$("h1")) !== null, "landing page has no headline");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "landing page scrolls sideways at phone width");
+    await shot("19-landing");
+    await page.click('.lp-nav a[href="login.html"]');
     await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
     await page.waitForSelector("#login-email", { timeout: 8000 });
     allowAuth401 = false;
@@ -821,17 +889,16 @@ const totalTimer = setTimeout(() => {
     await page.click('button[aria-label="Menu"]');
     await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
     await clickText(".burger-popup .burger-item", "Sign out");
-    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
-    await page.waitForSelector("#login-email", { timeout: 8000 });
+    // Signing out lands on the public welcome page (signed-out visitors are sent there).
+    await page.waitForFunction(() => /(welcome|login)\.html$/.test(location.pathname), { timeout: 10000 });
     expect(dialogs.some((d) => d.includes("Sign out on this device")), "sign-out confirm sheet did not appear");
     // Signed out for real: pages bounce to the sign-in page and the API refuses.
     expect((await api("/api/locations", { token: "", withStatus: true })).status === 401, "API should refuse when signed out");
     allowAuth401 = true;
     await page.goto(BASE + "/index.html");
-    await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
+    await page.waitForFunction(() => /(welcome|login)\.html$/.test(location.pathname), { timeout: 10000 });
     allowAuth401 = false;
-    await clickText(".auth-link", "Create an account");
-    await page.waitForFunction(() => location.pathname.endsWith("signup.html"), { timeout: 8000 });
+    await page.goto(BASE + "/signup.html");
     await page.waitForSelector("#signup-email", { timeout: 8000 });
   });
 
@@ -941,6 +1008,247 @@ const totalTimer = setTimeout(() => {
     await page.waitForFunction(() => location.pathname.endsWith("login.html"), { timeout: 10000 });
     const gone = await api("/api/auth/login", { method: "POST", body: { email: NEW_EMAIL, password: NEXT }, token: "", withStatus: true });
     expect(gone.status === 401, "deleted account can still sign in");
+  });
+
+  // ---------- administration ----------
+  const ADMIN_EMAIL = `second-${Date.now()}@example.com`;
+  const ADMIN_PASSWORD = "copper-meadow-7";
+  let secondToken = "";
+  const uiLogin = async (email, password) => {
+    await go("login.html", "#login-email");
+    await page.type("#login-email", email);
+    await page.type("#login-password", password);
+    await clickText("button", "Sign in");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await page.waitForSelector(".tile, #main", { timeout: 8000 });
+    await settle();
+  };
+  const cardClick = (email, text) =>
+    page.evaluate((e, t) => {
+      const card = [...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e);
+      const btn = [...card.querySelectorAll("button, a")].find((b) => b.textContent.trim().includes(t));
+      if (!btn) throw new Error(`no "${t}" button on the card of ${e}`);
+      btn.click();
+    }, email, text);
+  const cardText = (email) =>
+    page.evaluate((e) => [...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText || "", email);
+
+  await step("administration: a second account exists (made through the API, with an e-mailed code)", async () => {
+    await postApi("/api/auth/signup", { email: ADMIN_EMAIL, password: ADMIN_PASSWORD });
+    const code = await emailedCode(ADMIN_EMAIL, "signup");
+    const out = await api("/api/auth/verify", { method: "POST", body: { email: ADMIN_EMAIL, code }, token: "" });
+    secondToken = out.token;
+    expect(secondToken, "second account was not created");
+    const room = await api("/api/locations", { method: "POST", body: { name: "Basement vault" }, token: secondToken });
+    expect(room && room.id, "could not add a place to the second account");
+  });
+
+  await step("administration: the administrator sees accounts and totals but never their content", async () => {
+    await uiLogin(EMAIL, PASSWORD);
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector(".burger-popup")?.innerText.includes("Administration"), { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Administration");
+    await page.waitForFunction(() => location.pathname.endsWith("admin-users.html"), { timeout: 8000 });
+    await page.waitForSelector(".user-card", { timeout: 8000 });
+    await sleep(700);
+    const t = await pageText();
+    expect(t.includes("This server") && t.includes(EMAIL) && t.includes(ADMIN_EMAIL), "account list incomplete");
+    expect(!t.includes("Basement vault") && !t.includes("Kitchen") && !t.includes("Bedroom"), "an administrator must not see account content");
+    expect(/Administrator/.test(await cardText(EMAIL)) && /You/.test(await cardText(EMAIL)), "own card should be tagged");
+    expect(!(await cardText(EMAIL)).includes("Switch account off"), "you cannot switch yourself off");
+    await shot("27-administration");
+    await page.click('button[aria-label="Extra large text"]');
+    await settle();
+    expect((await overflow()) <= 1, "admin-users.html overflows horizontally at extra large text");
+    await page.click('button[aria-label="Normal text"]');
+  });
+
+  await step("administration: change a storage limit, switch an account off and on", async () => {
+    await cardClick(ADMIN_EMAIL, "Change storage limit");
+    await page.waitForSelector("#quota-mb", { timeout: 8000 });
+    await page.$eval("#quota-mb", (e) => { e.value = ""; });
+    await page.type("#quota-mb", "5");
+    await clickText(".auth-modal button", "Save limit");
+    await page.waitForFunction((e) => [...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText.includes("of 5.0 MB"), { timeout: 8000 }, ADMIN_EMAIL);
+    expect((await cardText(ADMIN_EMAIL)).includes("(own limit)"), "own-limit marker missing");
+
+    await cardClick(ADMIN_EMAIL, "Switch account off");
+    await page.waitForFunction((e) => [...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText.includes("Switched off"), { timeout: 8000 }, ADMIN_EMAIL);
+    expect(dialogs.some((d) => d.includes("Switch off")), "switch-off confirm sheet did not appear");
+    expect((await api("/api/items", { token: secondToken, withStatus: true })).status === 401, "a switched-off account must be signed out");
+    const blocked = await api("/api/auth/login", { method: "POST", body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }, token: "", withStatus: true });
+    expect(blocked.status === 401, "a switched-off account must not sign in");
+    await shot("28-account-switched-off");
+
+    await cardClick(ADMIN_EMAIL, "Switch account on");
+    await page.waitForFunction((e) => ![...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText.includes("Switched off"), { timeout: 8000 }, ADMIN_EMAIL);
+    const back = await api("/api/auth/login", { method: "POST", body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD }, token: "", withStatus: true });
+    expect(back.status === 200, "an account switched on again should sign in");
+    secondToken = back.data.token;
+  });
+
+  await step("administration: only an administrator grants admin, and one always remains", async () => {
+    allowAuth401 = true; // the server refuses with a 400, which the page shows in plain words
+    await cardClick(EMAIL, "Remove administrator"); // the only administrator tries to step down
+    await page.waitForSelector(".notice.error:not([hidden])", { timeout: 8000 });
+    allowAuth401 = false;
+    expect((await pageText()).includes("at least one active administrator"), "last-admin guard message missing");
+    // A normal account is refused by the server.
+    expect((await api("/api/admin/users", { token: secondToken, withStatus: true })).status === 403, "normal account must get 403");
+    expect((await api(`/api/admin/users/1`, { method: "PATCH", body: { is_admin: true }, token: secondToken, withStatus: true })).status === 403, "normal account must not grant admin");
+    // The administrator grants it, then takes it away.
+    await cardClick(ADMIN_EMAIL, "Make administrator");
+    await page.waitForFunction((e) => [...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText.includes("Administrator"), { timeout: 8000 }, ADMIN_EMAIL);
+    expect((await api("/api/admin/users", { token: secondToken, withStatus: true })).status === 200, "new administrator should have access");
+    await cardClick(ADMIN_EMAIL, "Remove administrator");
+    await page.waitForFunction((e) => ![...document.querySelectorAll(".user-card")].find((c) => c.dataset.email === e)?.innerText.includes("Administrator"), { timeout: 8000 }, ADMIN_EMAIL);
+    expect((await api("/api/admin/users", { token: secondToken, withStatus: true })).status === 403, "removed administrator must lose access");
+  });
+
+  await step("administration: a normal account has no Administration link and the page sends it home", async () => {
+    await go("index.html", "#main");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Sign out");
+    await page.waitForFunction(() => /(welcome|login)\.html$/.test(location.pathname), { timeout: 10000 });
+    await uiLogin(ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await page.waitForFunction((m) => document.querySelector(".burger-popup")?.innerText.includes(m), { timeout: 5000 }, ADMIN_EMAIL);
+    await sleep(300);
+    expect(!(await page.$eval(".burger-popup", (e) => e.innerText)).includes("Administration"), "normal account should not see Administration");
+    await page.goto(BASE + "/admin-users.html");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+  });
+
+
+  // ---------- 3D models ----------
+  // The browser is signed in as the second (normal) account here; adminToken is the administrator, secondToken the normal account.
+  // The browser's own session ends when it signs out, so the administrator gets a separate API session here.
+  const adminLogin = await api("/api/auth/login", { method: "POST", body: { email: EMAIL, password: PASSWORD }, token: "", withStatus: true });
+  const adminToken = adminLogin.data && adminLogin.data.token;
+  const MODEL_NAME = "E2E blue sofa";
+  let myModelId = null;
+  let sofaId = null;
+  const adminCard = (scope, name) =>
+    page.evaluate((sc, n) => [...document.querySelectorAll(".model-card")].find((c) => c.dataset.scope === sc && c.innerText.includes(n))?.dataset.model || null, scope, name);
+  const modelCardClick = (name, text) =>
+    page.evaluate((n, t) => {
+      const card = [...document.querySelectorAll(".model-card")].find((c) => c.innerText.includes(n));
+      const btn = [...card.querySelectorAll("button, a")].find((b) => b.textContent.trim().includes(t));
+      if (!btn) return false;
+      btn.click();
+      return true;
+    }, name, text);
+
+  await step("3D models: a person adds their own .glb, sees it turn, names it and finds it in My models", async () => {
+    const fs = require("fs");
+    const glbPath = require("path").join(require("os").tmpdir(), `fmi-e2e-${Date.now()}.glb`);
+    fs.writeFileSync(glbPath, makeGlb(1.8, 0.85, 0.9, fs.readFileSync(PHOTO)));
+    await go("models.html", "#main");
+    expect(!(await pageText()).includes(MODEL_NAME), "models should start empty");
+    await go("model-new.html", 'input[type="file"]');
+    await (await page.$('input[type="file"]')).uploadFile(glbPath);
+    await page.waitForSelector(".model-viewer canvas", { timeout: 20000 });
+    await sleep(800);
+    expect(!(await page.$(".notice.error:not([hidden])")), "opening the model showed an error: " + (await page.$eval(".notice.error", (e) => e.textContent).catch(() => "")));
+    await shot("29-model-preview");
+    expect((await overflow()) <= 1, "model-new.html overflows horizontally");
+    await clickText("button", "Turn right");
+    await replaceText("#model-name", MODEL_NAME);
+    await clickText("button", "Save model");
+    await page.waitForFunction(() => location.pathname.endsWith("models.html"), { timeout: 40000 });
+    await page.waitForSelector(".model-card", { timeout: 8000 });
+    expect((await pageText()).includes(MODEL_NAME), "the new model is not listed");
+    expect((await overflow()) <= 1, "models.html overflows horizontally");
+    await shot("30-my-models");
+    const mine = await api("/api/models", { token: secondToken });
+    expect(mine.length === 1 && mine[0].name === MODEL_NAME, "the model should exist for its owner");
+    myModelId = mine[0].id;
+    expect(mine[0].meta.frames === 16, "expected 16 angles");
+    expect((await api("/api/models", { token: adminToken })).length === 0, "another account must not see the private model");
+  });
+
+  await step("3D models: a place uses it and the map shows the picture, which opens the place", async () => {
+    const rooms = await api("/api/locations", { token: secondToken });
+    const room = rooms.find((l) => l.name === "Basement vault");
+    const sofa = await api("/api/locations", { method: "POST", body: { name: "Blue sofa", parent_id: room.id, type: "Sofa", position: "Floor" }, token: secondToken });
+    sofaId = sofa.id;
+    // Through the screen: edit page -> Choose a 3D look -> tile.
+    await go(`edit.html?place=${sofaId}`, ".model-look");
+    await clickText(".model-look button", "Choose a 3D look");
+    await page.waitForSelector(".model-picker .model-tile", { timeout: 8000 });
+    await shot("31-model-picker");
+    await clickText(".model-picker .model-tile", MODEL_NAME);
+    await page.waitForFunction((n) => document.querySelector(".model-look")?.innerText.includes(n), { timeout: 8000 }, MODEL_NAME);
+    expect((await api(`/api/locations/${sofaId}`, { token: secondToken })).model?.name === MODEL_NAME, "the place did not get the model");
+    await go(`location.html?id=${sofaId}`, ".plan-model-sprite");
+    await sleep(1000);
+    expect((await page.$$(".plan-model-sprite")).length === 1, "the map should draw the model once (and not have fallen back to boxes)");
+    const spriteOk = await page.$eval(".plan-model-sprite image", async (img) => (await fetch(img.getAttribute("href"))).status);
+    expect(spriteOk === 200, "sprite picture did not load");
+    expect((await page.$(".plan-model-hit")) !== null, "the model needs a click area");
+    const planSvg = await page.evaluateHandle(() => document.querySelector(".plan-model-sprite").ownerSVGElement);
+    await planSvg.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await sleep(300);
+    await planSvg.asElement().screenshot({ path: `${SHOTS}/32-map-with-model.png` });
+  });
+
+  await step("3D models: the owner shares it, an administrator sees and approves it, others can use it", async () => {
+    await go("models.html", ".model-card");
+    expect(await modelCardClick(MODEL_NAME, "Share with everyone"), "no Share button");
+    await page.waitForFunction(() => document.body.innerText.includes("Waiting for approval"), { timeout: 8000 });
+    expect((await api("/api/library", { token: adminToken })).length === 0, "a pending model must stay hidden");
+    // Switch to the administrator in the browser.
+    await go("index.html", "#main");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector(".burger-popup")?.innerText.includes("3D models"), { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Sign out");
+    await page.waitForFunction(() => /(welcome|login)\.html$/.test(location.pathname), { timeout: 10000 });
+    await uiLogin(EMAIL, PASSWORD);
+    await go("admin-models.html", ".model-card");
+    const pendingId = await adminCard("pending", MODEL_NAME);
+    expect(pendingId, "the shared model should wait for review");
+    expect((await pageText()).includes(ADMIN_EMAIL), "the reviewer should see who shared it");
+    await shot("33-admin-models");
+    expect((await overflow()) <= 1, "admin-models.html overflows horizontally");
+    // Private models of every account are visible to administrators (models only).
+    expect(await adminCard("private", MODEL_NAME), "administrators should see private models");
+    await page.evaluate((n) => [...document.querySelectorAll(".model-card")].find((c) => c.dataset.scope === "pending" && c.innerText.includes(n)).querySelector("button.primary").click(), MODEL_NAME);
+    await page.waitForFunction((n) => [...document.querySelectorAll(".model-card")].some((c) => c.dataset.scope === "public" && c.innerText.includes(n)), { timeout: 10000 }, MODEL_NAME);
+    const lib = await api("/api/library", { token: adminToken });
+    expect(lib.length === 1 && lib[0].name === MODEL_NAME, "the approved model should be in the library for everyone");
+    // The administrator can look at a private model's file too.
+    const privId = await adminCard("private", MODEL_NAME);
+    expect((await api(`/api/admin/models/private/${privId}/file`, { token: adminToken, withStatus: true })).status === 200, "admin could not fetch the file");
+    expect((await api("/api/admin/models", { token: secondToken, withStatus: true })).status === 403, "a normal account must not use the admin routes");
+  });
+
+  await step("3D models: the administrator removes a private model, places fall back to the plain box", async () => {
+    await go("admin-models.html", ".model-card");
+    await page.evaluate((n) => [...document.querySelectorAll(".model-card")].find((c) => c.dataset.scope === "private" && c.innerText.includes(n)).querySelector("button.danger").click(), MODEL_NAME);
+    await page.waitForFunction((n) => ![...document.querySelectorAll(".model-card")].some((c) => c.dataset.scope === "private" && c.innerText.includes(n)), { timeout: 10000 }, MODEL_NAME);
+    expect(dialogs.some((d) => d.includes("Delete") && d.includes(ADMIN_EMAIL)), "the delete confirm sheet should name the owner");
+    expect((await api("/api/models", { token: secondToken })).length === 0, "the private model should be gone");
+    expect((await api(`/api/locations/${sofaId}`, { token: secondToken })).model === null, "the place should go back to a plain box");
+    expect((await api("/api/library", { token: secondToken })).length === 1, "the public copy must stay");
+    expect(((await pageText()).includes("Recent activity")), "activity log missing");
+  });
+
+  await step("3D models: a normal account is kept out of the model administration page", async () => {
+    await go("index.html", "#main");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await clickText(".burger-popup .burger-item", "Sign out");
+    await page.waitForFunction(() => /(welcome|login)\.html$/.test(location.pathname), { timeout: 10000 });
+    await uiLogin(ADMIN_EMAIL, ADMIN_PASSWORD);
+    await page.goto(BASE + "/admin-models.html");
+    await page.waitForFunction(() => location.pathname.endsWith("index.html"), { timeout: 10000 });
+    await go("models.html", "#main");
+    await clickText("button", "Library");
+    await page.waitForFunction((n) => document.body.innerText.includes(n), { timeout: 8000 }, MODEL_NAME);
   });
 
   clearTimeout(totalTimer);

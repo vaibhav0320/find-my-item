@@ -26,7 +26,10 @@ from sqlmodel import Session, col, select
 
 from ..config import settings
 from ..database import get_db
-from ..models import AppConfig, EmailCode, Floor, Home, Item, Location, Photo, ServerSecret, User
+from ..models import (
+    AppConfig, EmailCode, Floor, Home, HomeMember, Item, Location, Model3D, ModelAdminLog, Photo, PublicModel,
+    ServerSecret, User,
+)
 from ..scope import scope_session
 
 COOKIE_NAME = "fmi_session"
@@ -268,7 +271,7 @@ def user_from_token(db: Session, token: str | None) -> User | None:
     if exp < int(time.time()):
         return None
     user = db.get(User, uid)
-    if user is None or user.token_version != tv:
+    if user is None or user.token_version != tv or user.disabled:
         return None
     return user
 
@@ -298,6 +301,13 @@ def optional_user(request: Request, db: Session = Depends(get_db)) -> User | Non
 def current_user(user: User | None = Depends(optional_user)) -> User:
     if user is None:
         raise HTTPException(401, "Please sign in to open Find My Item.")
+    return user
+
+
+def require_admin(user: User = Depends(current_user)) -> User:
+    """Administrators only. Read fresh from the database on every request, so removing admin acts at once."""
+    if not user.is_superadmin:
+        raise HTTPException(403, "Only site administrators can do this.")
     return user
 
 
@@ -388,16 +398,34 @@ def get_user_by_email(db: Session, email: str) -> User | None:
 
 
 def delete_user_data(db: Session, user: User) -> None:
-    """Remove an account, all its rows, and its photo folder."""
+    """Remove an account and every home it owns (rows and photo folders); just leave homes it only belongs to.
+
+    Callers decide beforehand what happens to owned homes that other people use (transfer or delete for all).
+    """
     uid = user.id
+    home_ids = list(db.exec(select(Home.id).where(Home.owner_id == uid)))
     db.exec(delete(Photo).where(Photo.owner_id == uid))
     db.exec(delete(Item).where(Item.owner_id == uid))
     db.exec(update(Location).where(Location.owner_id == uid).values(parent_id=None))
     db.exec(delete(Location).where(Location.owner_id == uid))
     db.exec(delete(Floor).where(Floor.owner_id == uid))
     db.exec(delete(AppConfig).where(AppConfig.owner_id == uid))
+    # private 3D models go with the account (files below); library copies stay but forget who sent them
+    private_ids = list(db.exec(select(Model3D.id).where(Model3D.owner_id == uid)))
+    if private_ids:
+        db.exec(update(Location).where(col(Location.model_id).in_(private_ids)).values(model_id=None))
+    db.exec(delete(Model3D).where(Model3D.owner_id == uid))
+    db.exec(update(PublicModel).where(PublicModel.submitted_by_user_id == uid).values(submitted_by_user_id=None))
+    db.exec(update(ModelAdminLog).where(ModelAdminLog.admin_id == uid).values(admin_id=None))
+    if home_ids:
+        db.exec(delete(HomeMember).where(col(HomeMember.home_id).in_(home_ids)))
+    db.exec(delete(HomeMember).where(HomeMember.user_id == uid))
+    db.exec(update(HomeMember).where(HomeMember.invited_by == uid).values(invited_by=None))
     db.exec(delete(Home).where(Home.owner_id == uid))
     db.exec(delete(EmailCode).where(EmailCode.email == user.email))
     db.exec(delete(User).where(User.id == uid))
     db.commit()
-    shutil.rmtree(Path(settings.media_dir) / f"u{uid}", ignore_errors=True)
+    for hid in home_ids:
+        shutil.rmtree(Path(settings.media_dir) / f"h{hid}", ignore_errors=True)
+    shutil.rmtree(Path(settings.media_dir) / f"u{uid}", ignore_errors=True)  # folders from before shared homes
+    shutil.rmtree(Path(settings.media_dir) / "models" / f"u{uid}", ignore_errors=True)

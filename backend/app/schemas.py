@@ -3,7 +3,7 @@ import unicodedata
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 Position = Literal["Loft", "Wall", "Floor"]
 
@@ -259,6 +259,53 @@ class FloorUpdate(BaseModel):
         return clean_name(value, "floor name")
 
 
+# ---------- 3D models (private library, public library, and how a place uses one) ----------
+
+
+class ModelMeta(BaseModel):
+    """How the browser laid out the sprite sheet. The map uses it to draw the right frame at the right size.
+
+    The model is normalised in the browser so its footprint is about 1 unit wide: `bw` x `bd` x `bh` is its
+    bounding box in those units. `ppu` = sprite pixels per unit along the screen's horizontal axis. Frame `k`
+    shows the model with the camera turned `k * 360 / frames` degrees. `anchor_*` is where the middle of the
+    model's floor footprint sits inside a frame (pixels).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = 1
+    frames: int = Field(ge=4, le=64)
+    cols: int = Field(ge=1, le=16)
+    frame_w: int = Field(ge=16, le=1024)
+    frame_h: int = Field(ge=16, le=1024)
+    anchor_x: float = Field(ge=0, le=1024)
+    anchor_y: float = Field(ge=0, le=1024)
+    ppu: float = Field(gt=0, le=8192)
+    bw: float = Field(gt=0, le=1000)
+    bd: float = Field(gt=0, le=1000)
+    bh: float = Field(gt=0, le=1000)
+    tris: int = Field(default=0, ge=0, le=100_000_000)
+
+    @model_validator(mode="after")
+    def _fits(self):
+        if self.cols * self.frame_w > 4096 or -(-self.frames // self.cols) * self.frame_h > 4096:
+            raise ValueError("The sprite sheet is too large.")
+        if self.anchor_x > self.frame_w or self.anchor_y > self.frame_h:
+            raise ValueError("The model anchor is outside its frame.")
+        return self
+
+
+class ModelRefOut(BaseModel):
+    """The 3D look a place uses (inside LocationOut)."""
+
+    kind: Literal["private", "public"]
+    id: int
+    name: str
+    sprite_url: str
+    file_url: str  # the original .glb (for the interactive viewer)
+    meta: ModelMeta
+
+
 class LocationOut(BaseModel):
     id: int
     home_id: int | None = None
@@ -287,6 +334,7 @@ class LocationOut(BaseModel):
     scan_url: str  # the address inside the QR code (what a phone opens)
     child_count: int  # direct children
     item_count: int  # items here and in everything below
+    model: ModelRefOut | None = None  # uploaded 3D look (None = the plain box shape)
     created_at: datetime
 
 
@@ -485,6 +533,7 @@ class AuthStatusOut(BaseModel):
     authenticated: bool
     email: str | None = None
     signups_open: bool = True
+    is_superadmin: bool = False
 
 
 class AuthLoginOut(BaseModel):
@@ -496,6 +545,7 @@ class AuthLoginOut(BaseModel):
 
 class UsageOut(BaseModel):
     email: str
+    is_superadmin: bool = False
     storage_used_bytes: int
     storage_limit_bytes: int
     photo_limit_bytes_per_upload: int
@@ -538,3 +588,145 @@ class AppSettingsUpdate(BaseModel):
         return round(float(value), 2)
 
 
+
+
+# ---------- administration ----------
+
+
+class AdminUserOut(BaseModel):
+    id: int
+    email: str
+    is_superadmin: bool
+    disabled: bool
+    created_at: datetime
+    last_login: datetime | None = None
+    storage_used_bytes: int
+    storage_limit_bytes: int
+    quota_mb: int | None = None  # this account's own limit, or None for the server default
+    items: int
+    places: int
+    homes: int
+
+
+class AdminUserPatch(BaseModel):
+    quota_mb: int | None = Field(default=None, ge=0, le=100_000)
+    use_default_quota: bool = False  # true = go back to the server default (quota_mb is ignored)
+    disabled: bool | None = None
+    is_superadmin: bool | None = None
+
+
+class AdminOverviewOut(BaseModel):
+    users: int
+    admins: int
+    disabled: int
+    pending_signups: int
+    max_users: int
+    storage_used_bytes: int
+    default_quota_mb: int
+    free_disk_bytes: int
+
+
+# ---------- 3D model library routes ----------
+
+ShareStatus = Literal["private", "pending", "public", "rejected"]
+
+
+class ModelOut(BaseModel):
+    """One of MY private models."""
+
+    id: int
+    name: str
+    sprite_url: str
+    file_url: str
+    meta: ModelMeta
+    glb_bytes: int
+    sprite_bytes: int
+    used_by: int  # places using it (that I can see)
+    share_status: ShareStatus = "private"
+    reject_reason: str | None = None
+    created_at: datetime
+
+
+class ModelRename(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return clean_name(value, "model name")
+
+
+class PublicModelOut(BaseModel):
+    """A model in the public library as ordinary people see it."""
+
+    id: int
+    name: str
+    category: str | None = None
+    sprite_url: str
+    file_url: str
+    meta: ModelMeta
+    glb_bytes: int
+    used_by: int
+
+
+class LocationModelSet(BaseModel):
+    """Choose the 3D look of a place. Send both as null to go back to the plain box shape."""
+
+    model_id: int | None = None
+    public_model_id: int | None = None
+
+    @model_validator(mode="after")
+    def _one(self):
+        if self.model_id is not None and self.public_model_id is not None:
+            raise ValueError("Choose either one of your models or one from the library, not both.")
+        return self
+
+
+class AdminModelOut(BaseModel):
+    scope: Literal["public", "pending", "rejected", "private"]
+    id: int
+    name: str
+    category: str | None = None
+    owner_email: str | None = None  # private models: whose; shared ones: who submitted it
+    sprite_url: str  # admin routes, e.g. /api/admin/models/private/3/sprite
+    file_url: str
+    meta: ModelMeta
+    glb_bytes: int
+    sprite_bytes: int
+    used_by: int
+    reject_reason: str | None = None
+    created_at: datetime
+
+
+class AdminModelPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    category: str | None = Field(default=None, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return clean_name(value, "model name")
+
+    @field_validator("category")
+    @classmethod
+    def _category(cls, value: str | None) -> str | None:
+        return blank_to_none(value)
+
+
+class AdminModelReject(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str | None) -> str | None:
+        return blank_to_none(value)
+
+
+class ModelLogOut(BaseModel):
+    id: int
+    admin_email: str
+    action: str
+    target_kind: str
+    target_name: str
+    owner_email: str | None = None
+    created_at: datetime

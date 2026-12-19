@@ -2,8 +2,9 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=16";
-import { getActiveHomeId, homeScope } from "./homes.js?v=16";
+import { api } from "./api.js?v=19";
+import { openModelPicker } from "./modelpicker.js?v=19";
+import { getActiveHomeId, homeScope } from "./homes.js?v=19";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -37,7 +38,7 @@ import {
   targetFloorForStair,
   underStairsFreeRect,
   wallLength,
-} from "./minimap.js?v=16";
+} from "./minimap.js?v=19";
 import {
   CABINET_TYPES,
   button,
@@ -55,7 +56,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=16";
+} from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 
@@ -70,7 +71,8 @@ const ITEM_POSITIONS = [
   { key: "Loft", label: "High loft" },
 ];
 
-const QUICK_FURNITURE_TYPES = ["Shelf", "Table", "Sofa", "Bed", "Desk", "Wardrobe", "Cabinet", "Drawer", "Box"];
+const FLOOR_ONLY_TYPES = ["Sofa", "Bed", "Table", "Desk", "Chair", "Rug", "TV unit", "Fridge", "Plant"];
+const QUICK_FURNITURE_TYPES = ["Shelf", "Table", "Sofa", "Bed", "Desk", "Chair", "Lamp", "Rug", "TV unit", "Fridge", "Plant", "Wardrobe", "Cabinet", "Drawer", "Box"];
 
 const FACING_LABELS = {
   0: "Facing bottom (↓)",
@@ -1900,6 +1902,16 @@ function renderEditor(allLocations, rooms, floorsIn) {
               "div",
               { class: "row-actions" },
               button("Edit details", { href: `edit.html?place=${selItem.id}`, small: true, iconName: "edit" }),
+              button(selItem.model ? "3D look: " + selItem.model.name : "3D look", {
+                small: true,
+                iconName: "sofa",
+                onclick: () =>
+                  openModelPicker(selItem, (updated) => {
+                    const at = allLocations.findIndex((l) => l.id === selItem.id);
+                    if (at >= 0) allLocations[at] = { ...allLocations[at], ...updated };
+                    refresh();
+                  }),
+              }),
               button("Hide from map", { small: true, iconName: "minus", onclick: () => hideInteriorItem(room.id, selItem.id) }),
               button("Remove", {
                 small: true,
@@ -1952,7 +1964,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
                   const prevDefault = addItemForm.type;
                   addItemForm.type = t;
                   if (!addItemForm.name || addItemForm.name === prevDefault) addItemForm.name = t;
-                  if ((t === "Sofa" || t === "Bed" || t === "Table" || t === "Desk") && addItemForm.position !== "Floor") {
+                  if (FLOOR_ONLY_TYPES.includes(t) && addItemForm.position !== "Floor") {
                     addItemForm.position = "Floor";
                   }
                   paint();

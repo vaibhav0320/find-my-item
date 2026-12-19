@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=16";
-import { getActiveHomeId, homeScope } from "./homes.js?v=16";
+import { api } from "./api.js?v=19";
+import { getActiveHomeId, homeScope } from "./homes.js?v=19";
 import {
   CABINET_TYPES, button, codeChip, errorBox, field, h, mountShell, params, photoPicker, pillGroup, showError,
-  stepper, submitWith, fill } from "./ui.js?v=16";
+  stepper, submitWith, fill } from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "Add something", activeTab: "add" });
 

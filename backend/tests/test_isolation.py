@@ -172,10 +172,11 @@ def test_signed_out_scan_goes_to_sign_in_without_revealing_anything(alice, anon)
     assert "login.html" in known.headers["location"]
 
 
-def test_photo_files_live_in_a_folder_per_account(alice, client, media_dir):
-    assert (media_dir / "u1").is_dir()
+def test_photo_files_live_in_a_folder_per_home(alice, client, media_dir):
+    home = alice["home"]["id"]
+    assert (media_dir / f"h{home}").is_dir()
     files = sorted(p.relative_to(media_dir).parts[0] for p in media_dir.rglob("*.jpg"))
-    assert set(files) == {"u1"}
+    assert set(files) == {f"h{home}"}
 
 
 def test_other_accounts_cannot_download_my_photos_even_with_a_guessed_url(alice, other_client):

@@ -1,7 +1,7 @@
-import { api } from "./api.js?v=16";
-import { homeScope } from "./homes.js?v=16";
-import { homeMinimap } from "./minimap.js?v=16";
-import { button, emptyState, formatItemPath, h, icon, itemRow, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=16";
+import { api } from "./api.js?v=19";
+import { homeScope } from "./homes.js?v=19";
+import { homeMinimap } from "./minimap.js?v=19";
+import { button, emptyState, formatItemPath, h, icon, itemRow, mountShell, params, pillGroup, plural, showError, fill } from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "All items", activeTab: "items" });
 

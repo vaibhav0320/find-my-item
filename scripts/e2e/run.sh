@@ -77,7 +77,8 @@ fi
 export E2E_EMAIL="demo@example.com" E2E_PASSWORD="tulsi-garden-1" E2E_MAIL_FILE="$TMP/outbox.jsonl"
 export FMI_DATABASE_URL="sqlite:///$TMP/e2e.db" FMI_MEDIA_DIR="$TMP/media"
 export FMI_MAIL_BACKEND=file FMI_MAIL_FILE="$E2E_MAIL_FILE" FMI_MIN_FREE_DISK_MB=0
-(cd "$ROOT/backend" && "$PY" scripts/manage_users.py create "$E2E_EMAIL" "$E2E_PASSWORD" >/dev/null)
+(cd "$ROOT/backend" && "$PY" scripts/manage_users.py create "$E2E_EMAIL" "$E2E_PASSWORD" >/dev/null \
+  && "$PY" scripts/manage_users.py make-superadmin "$E2E_EMAIL" >/dev/null) # the demo account is the administrator
 
 (cd "$ROOT/backend" && FMI_HTTPS=$([ "$MODE" = https ] && echo 1 || echo 0) \
   FMI_PUBLIC_API_URL="$SCHEME://$HOST:$API_PORT" FMI_PUBLIC_FRONTEND_URL="$SCHEME://$HOST:$WEB_PORT" \

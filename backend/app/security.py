@@ -199,6 +199,9 @@ class BodyLimitMiddleware:
             if k == b"content-type":
                 content_type = v.decode("latin-1").lower()
         if content_type.startswith("multipart/form-data"):
+            path = scope.get("path", "")
+            if path.startswith("/api/models") or path.startswith("/api/admin/models"):
+                return (settings.max_model_mb + settings.max_sprite_mb) * 1024 * 1024 + 512 * 1024  # .glb + sprite sheet
             return settings.max_upload_mb * 1024 * 1024 + 256 * 1024
         return settings.max_json_kb * 1024
 

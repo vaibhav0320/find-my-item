@@ -4,12 +4,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from fastapi.responses import FileResponse
 from sqlmodel import Session, col, func, select
 
+from .. import scope
 from ..services.auth import current_user, get_session
-from ..models import Floor, Item, Location, User
+from ..models import Floor, Item, Location, Model3D, PublicModel, User
 from ..schemas import (
     ItemOut,
     LocationCreate,
     LocationDetail,
+    LocationModelSet,
     LocationOut,
     LocationRestore,
     LocationUpdate,
@@ -274,14 +276,14 @@ def find_by_code(code: str, session: Session = Depends(get_session)):
 
 @router.post("", response_model=LocationDetail, status_code=201)
 def create_location(body: LocationCreate, session: Session = Depends(get_session)):
-    ensure_places_room(session)
     if body.parent_id is None:
         hid = resolve_home_id(session, body.home_id)
+        ensure_places_room(session, scope.home_owner_id(session, hid))
         loc = Location(
             name=body.name.strip(),
             kind="room",
             home_id=hid,
-            code=room_code(session, body.name, body.code_prefix),
+            code=room_code(session, body.name, body.code_prefix, home_id=hid),
             type=body.type,
             hint=body.hint,
         )
@@ -290,6 +292,7 @@ def create_location(body: LocationCreate, session: Session = Depends(get_session
         phid = parent.home_id or root_home_id(session, parent.id)
         if phid is None:
             raise HTTPException(422, "That parent place is not linked to a home.")
+        ensure_places_room(session, scope.home_owner_id(session, phid))
         position = (body.position or "Floor") if parent.kind == "room" else None
         loc = Location(
             name=body.name.strip(),
@@ -314,19 +317,19 @@ def restore_location(body: LocationRestore, session: Session = Depends(get_sessi
     Parents must come back first (BED, then BED-1, then BED-1.1). New places still get
     "highest + 1" codes, so a restored code is never handed out twice.
     """
-    ensure_places_room(session)
     parsed = parse_code(body.code)
     if parsed is None:
         raise HTTPException(422, "That is not one of our label codes.")
-    if session.exec(select(Location.id).where(Location.code == body.code)).first() is not None:
+    hid = resolve_home_id(session, body.home_id)
+    ensure_places_room(session, scope.home_owner_id(session, hid))
+    if session.exec(select(Location.id).where(Location.code == body.code, Location.home_id == hid)).first() is not None:
         raise HTTPException(409, "A place with this label code already exists.")
     fields = dict(name=body.name, type=body.type, hint=body.hint, code=body.code)
-    hid = resolve_home_id(session, body.home_id)
     if parsed.parent_code is None:
         loc = Location(kind="room", home_id=hid, **fields)
     else:
         parent = session.exec(
-            select(Location).where(Location.code == parsed.parent_code)
+            select(Location).where(Location.code == parsed.parent_code, Location.home_id == hid)
         ).first()
         if parent is None:
             raise HTTPException(
@@ -379,7 +382,7 @@ def set_location_photo(
     """Add or replace the single photo of a room / cabinet."""
     loc = _get_or_404(session, location_id)
     new_path, size = store_photo(
-        session, user, file, "locations", str(loc.id), freed_bytes=loc.photo_bytes
+        session, user, file, "locations", str(loc.id), loc.home_id, freed_bytes=loc.photo_bytes
     )
     old_path, loc.photo_path, loc.photo_bytes = loc.photo_path, new_path, size
     session.add(loc)
@@ -420,6 +423,24 @@ def update_location(
         raise HTTPException(422, "A place must have a name.")
     for field, value in changes.items():
         setattr(loc, field, value)
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    return location_detail(session, loc)
+
+
+@router.put("/{location_id}/model", response_model=LocationDetail)
+def set_location_model(location_id: int, body: LocationModelSet, session: Session = Depends(get_session)):
+    """Give a place an uploaded 3D look: one of MY models or an approved library model. Both null = plain box."""
+    loc = _get_or_404(session, location_id)
+    if body.model_id is not None and session.get(Model3D, body.model_id) is None:
+        raise HTTPException(404, "We could not find that model in your list.")
+    if body.public_model_id is not None:
+        shared = session.get(PublicModel, body.public_model_id)
+        if shared is None or shared.status != "public":
+            raise HTTPException(404, "We could not find that model in the library.")
+    loc.model_id = body.model_id
+    loc.public_model_id = body.public_model_id
     session.add(loc)
     session.commit()
     session.refresh(loc)

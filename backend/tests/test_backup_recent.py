@@ -54,5 +54,5 @@ def test_export_zip_has_my_data_and_my_photos_only(client, other_client):
     assert "Secret diary" not in zf.read("data.json").decode()
     photos = [n for n in names if n.startswith("media/")]
     assert len(photos) == 2  # full + thumbnail
-    assert all("/u1/" in n or n.startswith("media/u1/") for n in photos)
+    assert all(n.startswith("media/h") for n in photos)
     assert settings.media_dir.joinpath(photos[0][len("media/"):]).exists()

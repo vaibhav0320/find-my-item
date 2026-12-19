@@ -3,8 +3,10 @@
 // - When Unlocked, drag left/right on the 3D map (or use ↺ 45° / ↻ 45° / Reset buttons) to rotate smoothly through 360°.
 // - Front-facing walls automatically lower as cutaway walls so shelves, tables, sofas, beds, and doors on all 4 walls are visible.
 // - Tap any room floor or 3D furniture/shelf/cabinet to open that place; tap any stairs to jump to the connected floor.
-import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings } from "./api.js?v=16";
-import { button, fill, h, icon } from "./ui.js?v=16";
+import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=19";
+import { button, fill, h, icon } from "./ui.js?v=19";
+import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=19";
+import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=19";
 
 export const MIN_ZOOM = 1;
 export const ZOOM_STEP = 0.25;
@@ -65,11 +67,6 @@ export const STAIRS_SVG_EW =
 export const stairsSvgFor = (rot = 0) => (rot === 90 || rot === 270 ? STAIRS_SVG_EW : STAIRS_SVG);
 
 // 30-degree isometric projection constants (SVG user units per grid square)
-const ISO_X = 17.32;
-const ISO_Y = 10;
-const ISO_Z = 16.5;
-const S_X = ISO_X * Math.SQRT2;
-const S_Y = ISO_Y * Math.SQRT2;
 const DEFAULT_YAW_DEG = 45;
 const YAW_STORAGE_KEY = "fmi_map_yaw_deg";
 
@@ -992,6 +989,84 @@ function buildIsoWindow(cam, orient, x0, y0, x1, y1, wallTopZ) {
   );
 }
 
+// Plain-box heights for furniture that has no special miniature of its own (grid units, like the walls).
+const BOX_HEIGHTS = {
+  drawer: 0.9, box: 0.58, wardrobe: 1.72, cupboard: 1.72,
+  chair: 0.92, lamp: 1.5, rug: 0.06, "tv unit": 0.62, fridge: 1.72, plant: 0.9,
+};
+
+// Outline (convex hull) of a few screen points, for a click area that ignores the see-through corners of a picture.
+function convexHull(points) {
+  const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const build = (list) => {
+    const out = [];
+    for (const p of list) {
+      while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop();
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return [...build(sorted), ...build([...sorted].reverse())];
+}
+
+// An uploaded 3D model: the browser drew it from 16 camera angles into one picture (see model3d.js). Here we show
+// the angle that matches the camera, scaled to sit inside the place's rectangle, resting on the floor.
+function buildModelGroup(cam, cab, x0, y0, x1, y1, rot, isHere, baseZ, maxHeightCap) {
+  const meta = cab.model.meta;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const { s, height } = fitModel(meta, x1 - x0, y1 - y0, rot, maxHeightCap);
+  const lay = frameLayout(meta, frameFor(meta, cam.yawDeg, rot), s);
+  const [px, py] = cam.iso(cx, cy, baseZ);
+
+  const image = svgEl("image", {
+    href: mediaUrl(cab.model.sprite_url),
+    x: 0,
+    y: 0,
+    width: lay.sheetW,
+    height: lay.sheetH,
+    preserveAspectRatio: "none",
+    "pointer-events": "none",
+  });
+  const sprite = svgEl(
+    "svg",
+    {
+      class: "plan-model-sprite",
+      x: (px - lay.anchorX).toFixed(2),
+      y: (py - lay.anchorY).toFixed(2),
+      width: lay.width.toFixed(2),
+      height: lay.height.toFixed(2),
+      viewBox: `${lay.sx} ${lay.sy} ${meta.frame_w} ${meta.frame_h}`,
+      preserveAspectRatio: "none",
+      overflow: "hidden",
+      "pointer-events": "none",
+    },
+    image,
+  );
+
+  // The model's own footprint (it keeps its proportions, so it can be smaller than the place's rectangle).
+  const turned = rot === 90 || rot === 270;
+  const hw = ((turned ? meta.bd : meta.bw) * s) / 2;
+  const hd = ((turned ? meta.bw : meta.bd) * s) / 2;
+  const floor = [[cx - hw, cy - hd], [cx + hw, cy - hd], [cx + hw, cy + hd], [cx - hw, cy + hd]];
+  const outline = convexHull([...floor.map(([x, y]) => cam.iso(x, y, baseZ)), ...floor.map(([x, y]) => cam.iso(x, y, baseZ + height))]);
+  const hit = poly(outline, "transparent", { stroke: "none", "pointer-events": "all", class: "plan-model-hit" });
+  const nodes = [];
+  if (isHere) {
+    nodes.push(
+      poly(floor.map(([x, y]) => cam.iso(x - 0.06, y - 0.06, baseZ + 0.02)), "var(--accent-soft)", {
+        stroke: "var(--accent)",
+        "stroke-width": "1.6",
+        class: "plan-model-here",
+      }),
+    );
+  }
+  nodes.push(sprite, hit);
+  return { node: svgEl("g", { class: `plan-cab model type-${(cab.type || "cabinet").toLowerCase()}` + (isHere ? " here" : "") }, nodes), image, height };
+}
+
 // ---------- 3D miniature models for interior items (Shelf, Table, Sofa, Bed, Cabinets) ----------
 function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllowClick, maxHeightCap = null) {
   const t = (cab.type || "").toLowerCase();
@@ -1014,6 +1089,10 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
         cushion: "var(--iso-wall-in-light)",
       };
 
+  const modelGroup = cab.model?.meta
+    ? buildModelGroup(cam, cab, x0, y0, x1, y1, rot, isHere, baseZ, pos === "Floor" ? maxHeightCap : null)
+    : null;
+
   const parts = [];
   const pushBox = (bx0, by0, bz0, bx1, by1, bz1, cols) => {
     parts.push({
@@ -1022,7 +1101,9 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
     });
   };
 
-  if (t === "shelf") {
+  if (modelGroup) {
+    // an uploaded 3D model is drawn instead of the boxes
+  } else if (t === "shelf") {
     const rawH = pos === "Loft" ? 0.62 : pos === "Wall" ? 0.74 : 1.48;
     const hTot = maxHeightCap !== null && pos === "Floor" ? Math.min(rawH, maxHeightCap) : rawH;
     const post = Math.min(0.11, (x1 - x0) * 0.14, (y1 - y0) * 0.14);
@@ -1127,13 +1208,7 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
         ? 2.06
         : pos === "Wall"
           ? 1.52
-          : t === "drawer"
-            ? 0.90
-            : t === "box"
-              ? 0.58
-              : t === "wardrobe" || t === "cupboard"
-                ? 1.72
-                : 1.32;
+          : (BOX_HEIGHTS[t] ?? 1.32);
     const z1 = maxHeightCap !== null && pos === "Floor" ? Math.min(rawZ1, maxHeightCap) : rawZ1;
     const topCol = isHere
       ? "var(--accent)"
@@ -1151,9 +1226,11 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
     pushBox(x0, y0, baseZ, x1, y1, z1, { top: topCol, south: southCol, east: eastCol });
   }
 
-  const group = sortedSubGroup(cam, parts, {
-    class: `plan-cab ${pos.toLowerCase()} type-${t || "cabinet"}` + (isHere ? " here" : ""),
-  });
+  const group =
+    modelGroup?.node ||
+    sortedSubGroup(cam, parts, {
+      class: `plan-cab ${pos.toLowerCase()} type-${t || "cabinet"}` + (isHere ? " here" : ""),
+    });
 
   const link = svgEl(
     "a",
@@ -1172,6 +1249,12 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
       ev.stopPropagation();
     }
   });
+  if (modelGroup) {
+    // If the picture cannot be loaded, quietly go back to the plain box shape.
+    modelGroup.image.addEventListener("error", () => {
+      link.replaceWith(buildIsoInteriorItem(cam, { ...cab, model: null }, x0, y0, x1, y1, rot, isHere, shouldAllowClick, maxHeightCap));
+    });
+  }
   return link;
 }
 
@@ -1370,10 +1453,15 @@ function pushIsoStaircase(items3d, cam, st, insets, ariaLabel, onActivate, defsL
 }
 
 // Exact top-surface Z height of a 3D interior container/furniture model so map pins sit right on top.
-export function interiorItemTopZ(cab, isUnderStairs = false) {
+export function interiorItemTopZ(cab, isUnderStairs = false, slot = null) {
   if (!cab) return 1.32;
   const t = (cab.type || "").toLowerCase();
   const pos = cab.position || "Floor";
+  if (cab.model?.meta && slot) {
+    const base = pos === "Loft" ? 1.44 : pos === "Wall" ? 0.84 : 0;
+    const cap = isUnderStairs && pos === "Floor" ? 0.92 : null;
+    return base + fitModel(cab.model.meta, slot.w, slot.h, slot.rot || 0, cap).height;
+  }
   if (pos === "Loft") return 2.06;
   if (pos === "Wall") return t === "shelf" ? 1.58 : 1.52;
   const cap = (v) => (isUnderStairs ? Math.min(v, 0.92) : v);
@@ -1381,10 +1469,7 @@ export function interiorItemTopZ(cab, isUnderStairs = false) {
   if (t === "table" || t === "desk") return 0.84;
   if (t === "sofa") return 0.92;
   if (t === "bed") return 0.62;
-  if (t === "drawer") return 0.90;
-  if (t === "box") return 0.58;
-  if (t === "wardrobe" || t === "cupboard") return cap(1.72);
-  return cap(1.32);
+  return cap(BOX_HEIGHTS[t] ?? 1.32);
 }
 
 // Compute the exact 3D world anchor { gx, gy, baseZ, tipZ, onContainer } for a pinned item or place on this floor.
@@ -1405,7 +1490,7 @@ export function computePinAnchor(focus, here, plan, childrenOf, stairsList = [])
         stairsList.some((st) => st.direction !== "down" && overlaps(worldRect, stairRect(st)));
       const gx = e.x + slot.x + slot.w / 2;
       const gy = e.y + slot.y + slot.h / 2;
-      const baseZ = interiorItemTopZ(cab, isUnderStairs);
+      const baseZ = interiorItemTopZ(cab, isUnderStairs, { w: slot.w - 0.24, h: slot.h - 0.24, rot: slot.rot });
       const tipZ = Math.max(baseZ + 0.42, WALL_CUT_H + 0.65);
       return { gx, gy, baseZ, tipZ, onContainer: true };
     }
