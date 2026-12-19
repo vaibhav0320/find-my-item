@@ -1,7 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=16";
-import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=16";
+import { api, mediaUrl } from "./api.js?v=19";
+import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=19";
 
 // `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
 // so user text can never be turned into markup by accident.
@@ -55,6 +55,12 @@ export const CABINET_TYPES = [
   "Desk",
   "Sofa",
   "Bed",
+  "Chair",
+  "Lamp",
+  "Rug",
+  "TV unit",
+  "Fridge",
+  "Plant",
   "Box",
   "Other",
 ];
@@ -119,6 +125,8 @@ const ICONS = {
   fit: '<path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/>',
   pin: '<path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  users:
+    '<circle cx="9" cy="8" r="3.2"/><path d="M3 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1"/><circle cx="17" cy="9" r="2.4"/><path d="M17 14.2a4 4 0 0 1 4 3.8V20"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   settings:
     '<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
@@ -650,6 +658,7 @@ function burgerMenuControl() {
   const isPage = (name) => new RegExp(`(?:^|/)${name}\\.html$`, "i").test(path);
   const whoSlot = h("div", { class: "burger-who muted small", hidden: true });
   const signOutSlot = h("div", {});
+  const adminSlot = h("div", { hidden: true }); // only filled in for administrators
 
   const closeMenu = () => {
     if (!open) return;
@@ -711,7 +720,9 @@ function burgerMenuControl() {
     { class: "burger-popup", role: "menu", hidden: true },
     whoSlot,
     menuLink("account.html", "key", "My account", isPage("account")),
+    menuLink("models.html", "sofa", "3D models", isPage("models") || isPage("model-new") || isPage("model-view")),
     menuLink("admin.html", "settings", "Settings", isPage("admin")),
+    adminSlot,
     signOutSlot,
   );
 
@@ -742,6 +753,14 @@ function burgerMenuControl() {
       if (st && st.authenticated && st.email) {
         whoSlot.textContent = st.email;
         whoSlot.hidden = false;
+        if (st.is_superadmin) {
+          adminSlot.hidden = false;
+          fill(
+            adminSlot,
+            menuLink("admin-users.html", "users", "Administration", isPage("admin-users")),
+            menuLink("admin-models.html", "sofa", "3D models administration", isPage("admin-models")),
+          );
+        }
       }
     })
     .catch(() => {});

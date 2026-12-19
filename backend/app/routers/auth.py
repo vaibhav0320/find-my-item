@@ -81,6 +81,7 @@ def auth_status(user: User | None = Depends(optional_user), db: Session = Depend
         authenticated=user is not None,
         email=user.email if user else None,
         signups_open=_signups_open(db),
+        is_superadmin=bool(user and user.is_superadmin),
     )
 
 
@@ -88,14 +89,15 @@ def auth_status(user: User | None = Depends(optional_user), db: Session = Depend
 def me(session: Session = Depends(get_session), user: User = Depends(current_user)):
     return UsageOut(
         email=user.email,
-        storage_used_bytes=quota.storage_used(session),
+        is_superadmin=user.is_superadmin,
+        storage_used_bytes=quota.storage_used(session, user.id),
         storage_limit_bytes=quota.limit_bytes(user),
         photo_limit_bytes_per_upload=settings.max_upload_mb * quota.MB,
-        items=quota.count(session, Item),
+        items=quota.count(session, Item, user.id),
         items_limit=settings.max_items_per_user,
-        places=quota.count(session, Location),
+        places=quota.count(session, Location, user.id),
         places_limit=settings.max_places_per_user,
-        homes=quota.count(session, Home),
+        homes=quota.count(session, Home, user.id),
         homes_limit=settings.max_homes_per_user,
     )
 
@@ -192,7 +194,7 @@ def login(body: AuthLoginIn, request: Request, response: Response, db: Session =
     ratelimit.login_email.check(body.email)
 
     user = get_user_by_email(db, body.email)
-    if user is not None and verify_password_hash(body.password, user.password_hash):
+    if user is not None and verify_password_hash(body.password, user.password_hash) and not user.disabled:
         ratelimit.login_email.clear(body.email)
         user.last_login = now_utc()
         db.add(user)
@@ -250,7 +252,7 @@ def forgot(body: EmailIn, request: Request, tasks: BackgroundTasks, db: Session 
     ratelimit.forgot_ip.consume(effective_client_ip(request))
     ratelimit.mail_email.consume(body.email)
     user = get_user_by_email(db, body.email)
-    if user is not None:
+    if user is not None and not user.disabled:
         code = start_code(db, body.email, "reset")
         if code:
             tasks.add_task(send_code, body.email, code, "reset")
@@ -267,7 +269,7 @@ def reset_password(body: ResetIn, request: Request, db: Session = Depends(get_db
     validate_new_password(body.new_password, body.email)  # before the code is used up
     row = consume_code(db, body.email, "reset", body.code)
     user = get_user_by_email(db, body.email)
-    if row is None or user is None:
+    if row is None or user is None or user.disabled:
         ratelimit.code_ip.hit(ip)
         raise HTTPException(400, WRONG_CODE)
     user.password_hash = hash_password(body.new_password)

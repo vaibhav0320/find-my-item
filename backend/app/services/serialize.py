@@ -5,6 +5,7 @@ from sqlmodel import Session, col, func, select
 from ..models import Floor, Home, Item, Location, Photo
 from .homes import item_effective_home_id, location_home_id, root_home_id
 from ..schemas import ItemOut, LocationDetail, LocationOut, PhotoOut, RoomDoor
+from .modelfiles import model_ref
 from .photos import version
 from .qr import scan_url
 from .tree import descendant_ids, path_for
@@ -88,6 +89,7 @@ def _location_fields(session: Session, loc: Location) -> dict:
         scan_url=scan_url(loc),
         child_count=child_count,
         item_count=item_count,
+        model=model_ref(session, loc),
         created_at=loc.created_at,
     )
 

@@ -129,13 +129,18 @@ export function mediaUrl(path) {
 
 // Pages that work without being signed in (no redirect to the sign-in page while on them).
 function isPublicPage() {
-  return /(?:^|\/)(?:login|signup|verify|forgot)\.html$/i.test(location.pathname);
+  return /(?:^|\/)(?:welcome|login|signup|verify|forgot)\.html$/i.test(location.pathname);
 }
 
 function redirectToLogin() {
   clearAuthToken();
   if (isPublicPage()) return;
   const page = (location.pathname.split("/").pop() || "index.html") + location.search;
+  // A plain visit to the front door (no deep link) gets the landing page; deep links still go to sign-in.
+  if (page === "index.html") {
+    location.replace("welcome.html");
+    return;
+  }
   location.replace(`login.html?next=${encodeURIComponent(page)}`);
 }
 
@@ -170,6 +175,29 @@ async function request(path, { method = "GET", body, redirectOnAuth = true } = {
     throw new Error(detail || "Something went wrong. Please check what you typed and try again.");
   }
   return res.status === 204 ? null : res.json();
+}
+
+// Downloads a file (a .glb 3D model) as bytes. `path` is an API path such as /api/models/3/file.
+export async function fetchBinary(path) {
+  let res;
+  try {
+    res = await fetch(mediaUrl(path), { credentials: "include" });
+  } catch {
+    throw new Error("Cannot reach the home server. Please check that it is switched on.");
+  }
+  if (!res.ok) throw new Error("We could not load that 3D model.");
+  return res.arrayBuffer();
+}
+
+// Multipart form for a new 3D model: the .glb, the sprite sheet picture the browser drew, and its details.
+export function modelForm({ name, glb, sprite, meta, category }) {
+  const form = new FormData();
+  form.append("name", name);
+  form.append("meta", JSON.stringify(meta));
+  if (category) form.append("category", category);
+  form.append("glb", glb, "model.glb");
+  form.append("sprite", sprite, "sprites.png");
+  return form;
 }
 
 const fileForm = (file) => {
@@ -242,6 +270,39 @@ export const api = {
       clearAuthToken();
     },
   },
+  // Administrators only. A 403 here means "not an administrator", never "sign in again".
+  admin: {
+    overview: () => request("/api/admin/overview", { redirectOnAuth: false }),
+    users: () => request("/api/admin/users", { redirectOnAuth: false }),
+    update: (id, patch) => request(`/api/admin/users/${id}`, { method: "PATCH", body: patch, redirectOnAuth: false }),
+    signOut: (id) => request(`/api/admin/users/${id}/signout`, { method: "POST", redirectOnAuth: false }),
+    // 3D models: the public library, waiting shares, and every account's private models (admins only)
+    models: {
+      list: () => request("/api/admin/models", { redirectOnAuth: false }),
+      log: () => request("/api/admin/models/log", { redirectOnAuth: false }),
+      upload: (form) => request("/api/admin/models", { method: "POST", body: form, redirectOnAuth: false }),
+      edit: (id, body) => request(`/api/admin/models/public/${id}`, { method: "PATCH", body, redirectOnAuth: false }),
+      approve: (id) => request(`/api/admin/models/public/${id}/approve`, { method: "POST", redirectOnAuth: false }),
+      reject: (id, reason) =>
+        request(`/api/admin/models/public/${id}/reject`, { method: "POST", body: { reason: reason || null }, redirectOnAuth: false }),
+      unpublish: (id, reason) =>
+        request(`/api/admin/models/public/${id}/unpublish`, { method: "POST", body: { reason: reason || null }, redirectOnAuth: false }),
+      removePublic: (id) => request(`/api/admin/models/public/${id}`, { method: "DELETE", redirectOnAuth: false }),
+      removePrivate: (id) => request(`/api/admin/models/private/${id}`, { method: "DELETE", redirectOnAuth: false }),
+    },
+  },
+  // My 3D models (private) and the public library
+  models: {
+    list: () => request("/api/models"),
+    add: (form) => request("/api/models", { method: "POST", body: form }),
+    rename: (id, name) => request(`/api/models/${id}`, { method: "PATCH", body: { name } }),
+    remove: (id) => request(`/api/models/${id}`, { method: "DELETE" }),
+    share: (id) => request(`/api/models/${id}/publish`, { method: "POST" }),
+    withdraw: (id) => request(`/api/models/${id}/publish`, { method: "DELETE" }),
+  },
+  library: {
+    list: () => request("/api/library"),
+  },
   // A plain link: the browser downloads a zip with your data (data.json) and your photos.
   backupUrl: () => mediaUrl("/api/backup"),
   homes: {
@@ -265,6 +326,8 @@ export const api = {
     // body: any of { name, type, hint }. The label code and position can never change.
     update: (id, body) => request(`/api/locations/${id}`, { method: "PATCH", body }),
     remove: (id) => request(`/api/locations/${id}`, { method: "DELETE" }),
+    // The 3D look on the map. body: { model_id } (mine) | { public_model_id } (library) | {} (plain box shape)
+    setModel: (id, body) => request(`/api/locations/${id}/model`, { method: "PUT", body }),
     uploadPhoto: (id, file) => request(`/api/locations/${id}/photo`, { method: "POST", body: fileForm(file) }),
     removePhoto: (id) => request(`/api/locations/${id}/photo`, { method: "DELETE" }),
     items: (id, recursive = false) =>

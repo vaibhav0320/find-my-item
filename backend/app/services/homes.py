@@ -1,9 +1,10 @@
-"""Multiple properties under one household password."""
+"""Homes: creating them, finding the default one, and keeping items and places tied to a home."""
 
 from fastapi import HTTPException
 from sqlmodel import Session, col, select
 
-from ..models import Floor, Home, Item, Location
+from .. import scope
+from ..models import Floor, Home, HomeMember, Item, Location, User
 from ..schemas import clean_name
 from .quota import ensure_homes_room
 
@@ -11,15 +12,18 @@ DEFAULT_HOME_NAME = "My home"
 
 
 def default_home(session: Session) -> Home:
-    """This account's first home (made on first use; sign-up already creates one)."""
-    home = session.exec(select(Home).order_by(Home.id)).first()
-    if home is not None:
-        return home
-    home = Home(name=DEFAULT_HOME_NAME)
-    session.add(home)
-    session.commit()
-    session.refresh(home)
-    return home
+    """The home used when none is named: the first one this person owns, else the first they belong to.
+
+    Signing up always creates one, so a missing home only happens if the person deleted every home they own.
+    """
+    user = session.info[scope.USER_KEY]
+    owners = session.info.get(scope.OWNERS_KEY, {})
+    mine = sorted(hid for hid, owner in owners.items() if owner == user)
+    if mine:
+        return session.get(Home, mine[0])
+    if owners:
+        return session.get(Home, min(owners))
+    return create_home(session, DEFAULT_HOME_NAME)
 
 
 def get_home_or_404(session: Session, home_id: int) -> Home:
@@ -105,14 +109,19 @@ def assert_location_in_home(session: Session, location_id: int, home_id: int) ->
 
 
 def create_home(session: Session, name: str) -> Home:
-    ensure_homes_room(session)
+    """A new home owned by the signed-in person, who becomes its administrator."""
+    user_id = session.info[scope.USER_KEY]
+    ensure_homes_room(session, user_id)
     clean = clean_name(name, "home name")
     assert clean is not None
-    home = Home(name=clean)
+    me = session.get(User, user_id)
+    home = Home(name=clean, owner_id=user_id)
     session.add(home)
+    session.flush()
+    session.add(HomeMember(home_id=home.id, user_id=user_id, email=me.email, role="admin"))
+    session.commit()
+    scope.reload_scope(session)  # the new home now counts as one of mine
+    session.add(Floor(name="Ground floor", level=0, home_id=home.id))
     session.commit()
     session.refresh(home)
-    floor = Floor(name="Ground floor", level=0, home_id=home.id)
-    session.add(floor)
-    session.commit()
     return home

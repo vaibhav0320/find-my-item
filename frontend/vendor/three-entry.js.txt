@@ -1,0 +1,7 @@
+// Only what Find My Item needs from three.js (see frontend/vendor/README.md for how this file is made).
+export {
+  ACESFilmicToneMapping, AmbientLight, Box3, Color, DirectionalLight, DoubleSide, Group, HemisphereLight,
+  LoadingManager, Matrix4, MathUtils, Mesh, OrthographicCamera, PerspectiveCamera, SRGBColorSpace, Scene, Vector3, WebGLRenderer,
+} from "three";
+export { GLTFLoader } from "./package/examples/jsm/loaders/GLTFLoader.js";
+export { OrbitControls } from "./package/examples/jsm/controls/OrbitControls.js";

@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=16";
-import { emailField, linkRow, textLink } from "./authkit.js?v=16";
-import { looksLikeCode } from "./scanner.js?v=16";
+import { api } from "./api.js?v=19";
+import { emailField, linkRow, textLink } from "./authkit.js?v=19";
+import { looksLikeCode } from "./scanner.js?v=19";
 import {
   button, errorBox, fill, h, icon, mountShell, params, passwordField, showError, submitWith,
-} from "./ui.js?v=16";
+} from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "Sign in", hideTabs: true });
 
@@ -15,7 +15,7 @@ function safeNextPage() {
     raw.startsWith("/") ||
     raw.includes("://") ||
     raw.includes("\\") ||
-    /^(login|signup|verify|forgot)\.html/i.test(raw) ||
+    /^(welcome|login|signup|verify|forgot)\.html/i.test(raw) ||
     !/^[A-Za-z0-9._-]+\.html(\?.*)?$/.test(raw)
   ) {
     return "index.html";

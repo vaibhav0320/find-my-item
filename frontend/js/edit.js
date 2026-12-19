@@ -1,11 +1,12 @@
 // Change the details of an existing item (?item=ID) or place (?place=ID).
 // Photos are changed on the item / place page itself; label codes and positions never change.
-import { api } from "./api.js?v=16";
+import { api } from "./api.js?v=19";
 import {
   CABINET_TYPES, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
   showError, stepper, submitWith, thumb,
-} from "./ui.js?v=16";
-import { placePicker } from "./placepicker.js?v=16";
+} from "./ui.js?v=19";
+import { placePicker } from "./placepicker.js?v=19";
+import { modelThumb, openModelPicker } from "./modelpicker.js?v=19";
 
 const itemId = Number(params.get("item")) || null;
 const placeId = Number(params.get("place")) || null;
@@ -91,6 +92,24 @@ async function editPlace() {
   const hint = h("input", { type: "text", value: loc.hint || "", maxlength: "200", placeholder: "For example: Above the bed, use the step-stool (optional)" });
   const err = errorBox();
 
+  // How the place looks on the 3D map: a plain box, or one of the 3D models.
+  const lookCard = h("div", { class: "card model-look" });
+  const paintLook = () =>
+    fill(
+      lookCard,
+      h(
+        "div",
+        { class: "detail-hero" },
+        loc.model ? modelThumb(loc.model, 64) : h("span", { class: "model-thumb plain" }, "▭"),
+        h("div", {}, h("strong", {}, "Look on the 3D map"), h("div", { class: "muted small" }, loc.model ? loc.model.name : "Plain box shape")),
+      ),
+      button("Choose a 3D look", {
+        iconName: "sofa",
+        onclick: () => openModelPicker(loc, (updated) => { loc.model = updated.model; paintLook(); }),
+      }),
+    );
+  paintLook();
+
   fill(
     main,
     whoIs(loc, loc.name, locationIconName(loc)),
@@ -111,6 +130,7 @@ async function editPlace() {
         : h("div", { class: "field" }, h("div", { class: "label" }, "What kind is it?"),
             pillGroup(types.map((t) => ({ key: t, label: t })), type, (v) => { type = v; })),
       field("How to find it", hint, "A short tip for anyone looking for it."),
+      isRoom ? null : lookCard,
       h(
         "div",
         { class: "card" },

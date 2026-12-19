@@ -1,6 +1,20 @@
 # Active Context
 
 ## Current focus
+**3D model library (done, assets `?v=19`).** People upload their own `.glb` furniture models (sofa, lamp, bed...), the browser turns them into a 16-angle sprite sheet that matches the map's isometric projection, and places use them instead of the plain box shape. No scanning / model creation in the app.
+- Two stores: private `Model3D` (owner-scoped, in `OWNED_MODELS`) and global `PublicModel` (`pending|public|rejected`, NO `owner_id`, unscoped). Publishing = "Share with everyone" request -> an administrator approves -> files are COPIED into `media/models/public/` (so deleting the private one never breaks the public one). `Location.model_id` / `public_model_id` (no FKs; deleting/unpublishing detaches places with a bulk UPDATE so they fall back to the box).
+- Deliberate exception to "admins never read owned content": administrators can preview/download/delete every account's private MODELS (nothing else). Logged in `ModelAdminLog`. Frontend `st.is_superadmin` (the backend field; the old `is_admin` reads in `ui.js`/`admin-users.js` were a bug and were fixed).
+- Server only validates and stores (`services/modelfiles.py`: GLB header/length/JSON chunk, no external URIs, no Draco/Meshopt/KTX2 because CSP forbids WASM, sprite re-encoded to PNG with Pillow, `ModelMeta` with `extra="forbid"`). Limits in `config.py`/`.env.example` (own model quota, separate from photos; public copies do not count).
+- Frontend: `vendor/three-bundle.js` (tree-shaken three.js, loaded lazily with `import()`), `js/model3d.js` (loader + viewer + sprite renderer; GLTFLoader forced to `<img>`/TextureLoader so no `blob:` in `connect-src`), `modelfit.js`/`isoconst.js` (shared projection constants, pure fit/frame maths), `modelpicker.js` (thumb, "3D look" dialog, `askText`), pages `models`, `model-new`, `model-view`, `admin-models`. Map: `minimap.js` `buildModelGroup` draws one sheet frame in a nested `<svg viewBox>`, an invisible convex-hull hit polygon, footprint ring when "you are here", falls back to boxes if the image fails. Entry points: `edit.html?place=` ("Choose a 3D look") and the selected-item panel of `map.js`.
+- New furniture types: Chair, Lamp, Rug, TV unit, Fridge, Plant (`BOX_HEIGHTS` in `minimap.js` for the plain-box look).
+- Verified in headless Chrome (SwiftShader flags are in `browser_test.cjs`): textured GLB preview, upload, picker, sprite on the map (alignment looks right), share/approve/delete, no CSP violations. 335 backend tests: 333 pass; the 2 `tests/test_migrations.py` failures (`location.plan_unplaced` NOT NULL in the old-layout rebuild) pre-date this work.
+- e2e fixes done on the way: `run.sh` now uses `make-superadmin`; sign-out lands on `welcome.html`; `go()` retries when a redirect destroys the page; failures print the URL and save `FAIL-n.png`.
+- Not built / limits: GLB only, 16 angles (rotation snaps to 90 degrees anyway), no notice to an owner whose model an administrator deleted, a person whose share was refused sees the reason only on My models.
+
+## Previous focus (admin users)
+**Admin role (done, `?v=17`).** `User.is_admin` is exposed to the frontend as `is_superadmin`. `routers/admin.py`, `admin-users.html`, CLI `make-superadmin|remove-superadmin|disable|enable`. Admins see totals only, never content (except 3D models, see above).
+
+## Previous focus (accounts)
 **Multi-user accounts + security hardening (done, `?v=16`).** The app now has accounts instead of the shared household password:
 - Backend: `User`/`EmailCode`/`ServerSecret` models, `owner_id` on every owned table with automatic scoping (`app/scope.py`), `routers/auth.py` (signup -> verify -> login/logout/password/forgot/reset/delete account), `services/{auth,mail,quota,ratelimit}.py`, `app/security.py` (CSP, CSRF origin check, body limits, CORS), `backend/scripts/manage_users.py`.
 - Frontend: `login`/`signup`/`verify`/`forgot`/`account` pages, `js/authkit.js`, burger menu = who am I + My account + Settings (was Admin) + Sign out; `admin.html` lost the outside-home password row; `html:` in `h()` only accepts static SVG; styles through `style.cssText`; `fmi_active_home_id` is set at sign-in.
@@ -178,3 +192,8 @@ Adhoc / unplaced items (`Item.location_id` nullable, searchable, filterable, and
 - HTTPS is now optional (`--https`); plain HTTP still works and stays the default. User plans a real domain later.
 - Test-harness gotcha: triple-click does not select pre-filled input text in headless Chrome; use `replaceText()` in
   `browser_test.cjs` (focus + select() then type).
+
+
+## Latest: landing page
+- Added `frontend/welcome.html`, `js/welcome.js`, `css/welcome.css`; `api.js` treats `welcome` as public and sends signed-out visits of plain `index.html` there; assets bumped to `?v=18`; backend test `test_landing_page_is_public_and_gets_the_strict_headers`.
+- Next: fix `make-admin` -> `make-superadmin` in `scripts/e2e/run.sh`, then run the e2e suite; fix the 2 migration test failures.

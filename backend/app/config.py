@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     uploads_per_minute: int = 30  # per account
     min_free_disk_mb: int = 500  # refuse uploads when the server disk is nearly full
     max_json_kb: int = 1024  # biggest non-upload request body
+    # 3D models (the browser makes the sprite sheet; the server only stores and checks the files)
+    max_model_mb: int = 25  # one .glb file
+    max_sprite_mb: int = 6  # one sprite sheet picture
+    model_quota_mb: int = 100  # private 3D models per account (.glb + sprite sheets)
+    max_models_per_user: int = 30
+    max_pending_shares_per_user: int = 5  # "Share with everyone" requests waiting for an administrator
 
     @model_validator(mode="after")
     def _default_public_urls(self):

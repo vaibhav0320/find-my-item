@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlmodel import Session, select
 
+from .. import scope
 from ..config import settings
 from ..models import AppConfig, User
 from ..schemas import (
@@ -130,20 +131,23 @@ def store_photo(
     upload: UploadFile,
     kind: str,
     stem: str,
+    home_id: int,
     *,
     freed_bytes: int = 0,
 ) -> tuple[str, int]:
-    """Rate-limit, check disk, save, and check the account's allowance. Returns (path, bytes on disk).
+    """Rate-limit, check disk, save, and check the home owner's allowance. Returns (path, bytes on disk).
 
-    `freed_bytes` is what a replaced photo gives back. If the account would go over its allowance the
-    new files are removed again and nothing is left behind.
+    `user` is who is uploading (rate limit, photo size settings); the space is charged to the account that
+    owns the home. `freed_bytes` is what a replaced photo gives back. If the owner would go over their
+    allowance the new files are removed again and nothing is left behind.
     """
     quota.check_upload_allowed(user)
+    owner = db.get(User, scope.home_owner_id(db, home_id))
     max_px, quality = get_photo_settings(db)
-    rel = save_upload(upload, f"u{user.id}/{kind}", stem, max_px=max_px, quality=quality)
+    rel = save_upload(upload, f"h{home_id}/{kind}", stem, max_px=max_px, quality=quality)
     size = stored_size(rel)
     try:
-        quota.ensure_room_for(db, user, size, freed_bytes)
+        quota.ensure_room_for(db, owner, size, freed_bytes)
     except HTTPException:
         delete_files(rel)
         raise
@@ -155,6 +159,18 @@ def delete_files(rel: str | None) -> None:
         return
     for name in (rel, thumb_rel(rel)):
         (settings.media_dir / name).unlink(missing_ok=True)
+
+
+def move_files(old_rel: str, new_rel: str) -> bool:
+    """Move a stored photo and its thumbnail to a new relative path. False if the original is missing."""
+    moved = False
+    for old, new in ((old_rel, new_rel), (thumb_rel(old_rel), thumb_rel(new_rel))):
+        src, dst = settings.media_dir / old, settings.media_dir / new
+        if src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.replace(dst)
+            moved = moved or old == old_rel
+    return moved
 
 
 def file_response(rel: str | None, thumb: bool = False) -> FileResponse:

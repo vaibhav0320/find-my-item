@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=16";
-import { homeMinimap } from "./minimap.js?v=16";
-import { homeScope } from "./homes.js?v=16";
+import { api } from "./api.js?v=19";
+import { homeMinimap } from "./minimap.js?v=19";
+import { homeScope } from "./homes.js?v=19";
 import {
   button, emptyState, fill, h, icon, locationTile, mountShell, showError,
-} from "./ui.js?v=16";
+} from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "Find My Item", activeTab: "home" });
 

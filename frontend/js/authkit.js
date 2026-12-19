@@ -1,5 +1,5 @@
 // Small pieces shared by the sign-in, sign-up, verify, forgot-password and account pages.
-import { fill, h } from "./ui.js?v=16";
+import { fill, h } from "./ui.js?v=19";
 
 const PENDING_EMAIL_KEY = "fmi_pending_email";
 
@@ -112,3 +112,12 @@ export function linkRow(...links) {
 }
 
 export const textLink = (label, href) => h("a", { class: "auth-link", href }, label);
+
+const MB = 1024 * 1024;
+export const fmtSize = (bytes) => {
+  if (bytes >= 1024 * MB) return `${(bytes / (1024 * MB)).toFixed(1)} GB`;
+  if (bytes >= 100 * MB) return `${Math.round(bytes / MB)} MB`;
+  if (bytes >= MB) return `${(bytes / MB).toFixed(1)} MB`;
+  if (bytes > 0) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return "0 MB";
+};

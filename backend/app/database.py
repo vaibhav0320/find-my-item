@@ -5,6 +5,7 @@ from pathlib import Path
 from sqlalchemy import inspect
 from sqlmodel import Session, SQLModel, create_engine
 
+from . import migrations
 from . import scope  # noqa: F401  (registers the per-user query filter on every Session)
 from .config import DATA_DIR, MEDIA_DIR, settings
 
@@ -62,6 +63,7 @@ def init_db() -> None:
         engine.dispose()
         archive_legacy_sqlite(db_file, Path(settings.media_dir))
     SQLModel.metadata.create_all(engine)
+    migrations.upgrade(engine)
 
 
 def get_db() -> Iterator[Session]:

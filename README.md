@@ -182,6 +182,11 @@ Everyone has their **own account**: places, items and photos are private to the 
 - **Sign in** (`login.html`): e-mail + password. "Keep me signed in on this device" lasts 30 days (`FMI_SESSION_DAYS`).
   Changing the password signs every other device out. Printed QR labels still work: signed out, a scan asks you to sign in and then
   opens the place in **your** account.
+- **Administrators.** An account can be an *administrator* (`is_admin`). Administrators get **Administration** in the menu: every account
+  with its storage, counts and last sign-in, plus switching an account off/on, changing its storage limit, signing it out everywhere and
+  making someone else an administrator (only an administrator can grant or remove that; the server always keeps at least one active
+  administrator). Administrators **cannot** see anyone's places, things or photos. The first administrator is made on the server:
+  `../.venv/bin/python scripts/manage_users.py make-admin you@example.com` (from `backend/`).
 - **My account** (burger menu): storage used, counts, change password, **Download my data** (zip), sign out, **delete my account**.
 - **Limits so nobody can abuse a public server** (all adjustable, see `backend/.env.example`): photo storage per account
   (`FMI_USER_QUOTA_MB`, default 200 MB), size of one photo, maximum pictures per item, maximum items / places / homes per account,
@@ -196,6 +201,8 @@ Everyone has their **own account**: places, items and photos are private to the 
   ```bash
   ../.venv/bin/python scripts/manage_users.py list
   ../.venv/bin/python scripts/manage_users.py create mum@example.com 'a good password'   # skip the e-mail step
+  ../.venv/bin/python scripts/manage_users.py make-admin mum@example.com                   # may open Administration
+  ../.venv/bin/python scripts/manage_users.py disable mum@example.com                      # cannot sign in (enable undoes it)
   ../.venv/bin/python scripts/manage_users.py quota mum@example.com 500                    # 500 MB of photos
   ../.venv/bin/python scripts/manage_users.py signout mum@example.com                      # sign out everywhere
   ../.venv/bin/python scripts/manage_users.py delete mum@example.com                       # account + all data
@@ -211,6 +218,15 @@ Everyone has their **own account**: places, items and photos are private to the 
   `Dockerfile` sets `FMI_SERVE_FRONTEND=1` (serves both `frontend/` and `/api/*` on a single `${PORT:-8000}`) and `FMI_MAIL_BACKEND=smtp`,
   and stores both SQLite (`/data/app.db`) and photos (`/data/media`) in a single `/data` volume. Put it behind HTTPS (a reverse proxy
   such as Caddy), list that proxy in `FMI_TRUSTED_PROXIES`, and set `FMI_ALLOWED_HOSTS` to your domain.
+
+## 3D models for your furniture
+
+Make the 3D map look like your real home: upload your own `.glb` model of a sofa, bed, lamp... (menu -> **3D models** -> Add a 3D model),
+turn it so the front faces you, then open a place -> **Change name or details** -> **Choose a 3D look** (or **3D look** on the map editor).
+- **My models** are private to your account (administrators of the server can see and delete them). **Share with everyone** asks an administrator to put a copy in the public **Library**.
+- Administrators: menu -> **3D models administration** to approve or refuse shares, manage the library, add models straight to it, and clean up.
+- Only `.glb` files up to 25 MB with embedded textures (no Draco/Meshopt compression). The browser makes the map pictures, so the server stays light.
+- Limits (per-account model space, counts, upload rate) are in `backend/.env.example` (`FMI_MAX_MODEL_MB`, `FMI_MODEL_QUOTA_MB`, ...).
 
 ## Cabinet codes
 

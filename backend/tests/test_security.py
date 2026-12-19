@@ -235,3 +235,13 @@ def test_init_db_creates_the_new_schema_after_archiving(tmp_path, monkeypatch):
     cols = {c["name"] for c in inspect(eng).get_columns("location")}
     assert "owner_id" in cols
     assert any(p.name.startswith("app.db.legacy-") for p in tmp_path.iterdir())
+
+
+def test_landing_page_is_public_and_gets_the_strict_headers(monkeypatch, engine):
+    monkeypatch.setattr(settings, "serve_frontend", True)
+    app = create_app(serve_frontend=True)
+    res = TestClient(app).get("/welcome.html")
+    assert res.status_code == 200
+    assert "script-src 'self'" in res.headers["content-security-policy"]
+    assert "<script>" not in res.text and "style=" not in res.text
+    assert TestClient(app).get("/css/welcome.css").status_code == 200

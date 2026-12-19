@@ -7,7 +7,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import FRONTEND_DIR, settings
 from .database import init_db
-from .routers import auth, backup, floors, homes, items, links, locations, photos, search
+from .routers import admin, admin_models, auth, backup, floors, homes, items, links, locations, models3d, photos, search
 from .routers import settings as app_settings
 from .security import (
     BodyLimitMiddleware,
@@ -65,6 +65,10 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
     application.include_router(photos.router, dependencies=protected)
     application.include_router(search.router, dependencies=protected)
     application.include_router(backup.router, dependencies=protected)
+    application.include_router(models3d.router, dependencies=protected)
+    application.include_router(models3d.library, dependencies=protected)
+    application.include_router(admin.router)  # every route in it depends on require_admin
+    application.include_router(admin_models.router)  # same: require_admin on every route
     application.include_router(links.router)
 
     @application.get("/api/health", tags=["meta"])

@@ -1,18 +1,12 @@
 // My account: who I am, how much space I use, change password, download my data, sign out, delete.
-import { api } from "./api.js?v=16";
+import { api } from "./api.js?v=19";
+import { fmtSize } from "./authkit.js?v=19";
 import {
   button, confirmSheet, errorBox, fill, h, icon, mountShell, passwordField, showError, submitWith,
-} from "./ui.js?v=16";
+} from "./ui.js?v=19";
 
 const { main } = mountShell({ title: "My account", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 
-const MB = 1024 * 1024;
-const fmtSize = (bytes) => {
-  if (bytes >= 100 * MB) return `${Math.round(bytes / MB)} MB`;
-  if (bytes >= MB) return `${(bytes / MB).toFixed(1)} MB`;
-  if (bytes > 0) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return "0 MB";
-};
 const fmtNumber = (n) => Number(n).toLocaleString();
 
 function usageRow(label, used, limit) {

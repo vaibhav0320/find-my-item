@@ -3,6 +3,10 @@
     cd backend
     ../.venv/bin/python scripts/manage_users.py list
     ../.venv/bin/python scripts/manage_users.py create alice@example.com 'a good password'  # skips the email code
+    ../.venv/bin/python scripts/manage_users.py make-superadmin alice@example.com     # may open Administration
+    ../.venv/bin/python scripts/manage_users.py remove-superadmin alice@example.com
+    ../.venv/bin/python scripts/manage_users.py disable alice@example.com        # cannot sign in; signed out everywhere
+    ../.venv/bin/python scripts/manage_users.py enable alice@example.com
     ../.venv/bin/python scripts/manage_users.py quota alice@example.com 500      # 500 MB of photos
     ../.venv/bin/python scripts/manage_users.py quota alice@example.com default  # back to FMI_USER_QUOTA_MB
     ../.venv/bin/python scripts/manage_users.py delete alice@example.com         # account + all data + photos
@@ -54,12 +58,31 @@ def cmd_create(session: Session, email: str, password: str) -> None:
     print(f"Created {email}.")
 
 
+def _active_admins(session: Session) -> int:
+    return int(session.exec(select(func.count()).select_from(User).where(User.is_superadmin == True, User.disabled == False)).one())  # noqa: E712
+
+
+def cmd_flag(session: Session, email: str, *, admin: bool | None = None, disabled: bool | None = None) -> None:
+    """Grant / remove admin, disable / enable an account. Never leaves the server without an active admin."""
+    user = _find(session, email)
+    new_admin = user.is_superadmin if admin is None else admin
+    new_disabled = user.disabled if disabled is None else disabled
+    if (user.is_superadmin and not user.disabled) and not (new_admin and not new_disabled) and _active_admins(session) <= 1:
+        sys.exit("There must always be at least one active administrator. Make someone else an admin first.")
+    user.is_superadmin, user.disabled = new_admin, new_disabled
+    if disabled:
+        user.token_version += 1
+    session.add(user)
+    session.commit()
+    print(f"{user.email}: {'admin' if user.is_superadmin else 'normal account'}{', DISABLED' if user.disabled else ''}.")
+
+
 def cmd_list(session: Session) -> None:
     users = session.exec(select(User).order_by(User.id)).all()
     if not users:
         print("No accounts yet.")
         return
-    print(f"{'id':>4}  {'email':<34} {'photos MB':>9} {'limit MB':>8} {'items':>6} {'places':>6}  last sign-in")
+    print(f"{'id':>4}  {'email':<34} {'photos MB':>9} {'limit MB':>8} {'items':>6} {'places':>6}  {'role':<9} last sign-in")
     for u in users:
         used = (
             session.exec(select(func.coalesce(func.sum(Photo.bytes), 0)).where(Photo.owner_id == u.id)).one()
@@ -70,14 +93,15 @@ def cmd_list(session: Session) -> None:
         items = session.exec(select(func.count()).select_from(Item).where(Item.owner_id == u.id)).one()
         places = session.exec(select(func.count()).select_from(Location).where(Location.owner_id == u.id)).one()
         limit = u.quota_mb if u.quota_mb is not None else settings.user_quota_mb
+        role = ("admin " if u.is_superadmin else "") + ("DISABLED" if u.disabled else "")
         last = u.last_login.strftime("%Y-%m-%d %H:%M") if u.last_login else "never"
-        print(f"{u.id:>4}  {u.email:<34} {used / MB:>9.1f} {limit:>8} {items:>6} {places:>6}  {last}")
+        print(f"{u.id:>4}  {u.email:<34} {used / MB:>9.1f} {limit:>8} {items:>6} {places:>6}  {role:<9} {last}")
     homes = session.exec(select(func.count()).select_from(Home)).one()
     print(f"\n{len(users)} account(s), {homes} home(s).")
 
 
 def main(argv: list[str]) -> None:
-    if not argv or argv[0] not in {"list", "create", "quota", "delete", "signout"}:
+    if not argv or argv[0] not in {"list", "create", "make-superadmin", "remove-superadmin", "disable", "enable", "quota", "delete", "signout"}:
         sys.exit(__doc__)
     init_db()
     with Session(engine) as session:
@@ -86,6 +110,14 @@ def main(argv: list[str]) -> None:
             cmd_list(session)
         elif cmd == "create" and len(argv) == 3:
             cmd_create(session, argv[1], argv[2])
+        elif cmd == "make-superadmin" and len(argv) == 2:
+            cmd_flag(session, argv[1], admin=True)
+        elif cmd == "remove-superadmin" and len(argv) == 2:
+            cmd_flag(session, argv[1], admin=False)
+        elif cmd == "disable" and len(argv) == 2:
+            cmd_flag(session, argv[1], disabled=True)
+        elif cmd == "enable" and len(argv) == 2:
+            cmd_flag(session, argv[1], disabled=False)
         elif cmd == "quota" and len(argv) == 3:
             user = _find(session, argv[1])
             user.quota_mb = None if argv[2] == "default" else int(argv[2])
