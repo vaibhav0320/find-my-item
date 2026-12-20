@@ -2,9 +2,9 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=19";
-import { openModelPicker } from "./modelpicker.js?v=19";
-import { getActiveHomeId, homeScope } from "./homes.js?v=19";
+import { api } from "./api.js?v=20";
+import { openModelPicker } from "./modelpicker.js?v=20";
+import { getActiveHomeId, homeScope } from "./homes.js?v=20";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -38,7 +38,7 @@ import {
   targetFloorForStair,
   underStairsFreeRect,
   wallLength,
-} from "./minimap.js?v=19";
+} from "./minimap.js?v=20";
 import {
   CABINET_TYPES,
   button,
@@ -56,7 +56,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=19";
+} from "./ui.js?v=20";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 

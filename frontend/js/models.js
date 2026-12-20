@@ -1,7 +1,7 @@
 // "3D models": my own models (private) and the library everybody can use. Add, rename, share, delete.
-import { api } from "./api.js?v=19";
-import { button, confirmSheet, emptyState, errorBox, fill, h, icon, mountShell, pillGroup, plural, showError } from "./ui.js?v=19";
-import { askText, fmtMb, modelThumb, shareChip } from "./modelpicker.js?v=19";
+import { api } from "./api.js?v=20";
+import { button, confirmSheet, emptyState, errorBox, fill, h, icon, mountShell, pillGroup, plural, showError } from "./ui.js?v=20";
+import { askText, fmtMb, modelThumb, shareChip } from "./modelpicker.js?v=20";
 
 const { main } = mountShell({ title: "3D models", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 

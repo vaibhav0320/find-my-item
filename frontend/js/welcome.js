@@ -1,7 +1,7 @@
 // Public landing page. Signed-in visitors go straight to their home; everyone else sees this page.
 // Everything is built with h()/fill(); the only markup strings are our own static <svg> drawings.
-import { api } from "./api.js?v=19";
-import { fill, h, icon } from "./ui.js?v=19";
+import { api } from "./api.js?v=20";
+import { fill, h, icon } from "./ui.js?v=20";
 
 const root = document.getElementById("lp");
 

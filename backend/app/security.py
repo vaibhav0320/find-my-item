@@ -187,6 +187,13 @@ class OriginCheckMiddleware:
 # ---------- request size ----------
 
 
+def _body_too_big_detail(scope) -> str:
+    path = scope.get("path", "")
+    if path.endswith("/photos") or path.endswith("/photo"):
+        return f"That photo is too big. Please choose one under {settings.max_upload_mb} MB."
+    return "That request is too big."
+
+
 class BodyLimitMiddleware:
     """Reject oversized request bodies early (before they are read into memory)."""
 
@@ -218,7 +225,7 @@ class BodyLimitMiddleware:
                 except ValueError:
                     declared = None
         if declared is not None and declared > limit:
-            await _json_response(send, 413, "That request is too big.")
+            await _json_response(send, 413, _body_too_big_detail(scope))
             return
 
         seen = 0
@@ -240,7 +247,7 @@ class BodyLimitMiddleware:
             nonlocal started
             if too_big and not started:
                 started = True
-                await _json_response(send, 413, "That request is too big.")
+                await _json_response(send, 413, _body_too_big_detail(scope))
                 return
             if too_big:
                 return

@@ -146,6 +146,21 @@ def test_big_uploads_are_refused_before_reading(client):
     big = b"x" * (settings.max_upload_mb * 1024 * 1024 + 512 * 1024)
     res = client.post(f"/api/locations/{room['id']}/photo", files={"file": ("p.png", big, "image/png")})
     assert res.status_code == 413
+    assert "too big" in res.json()["detail"].lower()
+    assert str(settings.max_upload_mb) in res.json()["detail"]
+
+
+def test_big_upload_413_includes_cors_for_two_server(client):
+    """Early body-limit 413 must be readable from the frontend on another port."""
+    room = client.post("/api/locations", json={"name": "Bedroom"}).json()
+    big = b"x" * (settings.max_upload_mb * 1024 * 1024 + 512 * 1024)
+    res = client.post(
+        f"/api/locations/{room['id']}/photo",
+        files={"file": ("p.png", big, "image/png")},
+        headers={"Origin": "http://127.0.0.1:8080"},
+    )
+    assert res.status_code == 413
+    assert res.headers.get("access-control-allow-origin") == "http://127.0.0.1:8080"
 
 
 # ---------- text cleaning (stored XSS / spoofing hygiene) ----------

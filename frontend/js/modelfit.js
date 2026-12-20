@@ -1,5 +1,5 @@
 // Pure helpers that decide how an uploaded 3D model's sprite sheet is placed on the map. No DOM, no three.js.
-import { S_X } from "./isoconst.js?v=19";
+import { S_X } from "./isoconst.js?v=20";
 
 const norm = (deg) => ((Number(deg) % 360) + 360) % 360;
 
