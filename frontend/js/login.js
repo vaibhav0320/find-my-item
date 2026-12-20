@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=19";
-import { emailField, linkRow, textLink } from "./authkit.js?v=19";
-import { looksLikeCode } from "./scanner.js?v=19";
+import { api } from "./api.js?v=20";
+import { emailField, linkRow, textLink } from "./authkit.js?v=20";
+import { looksLikeCode } from "./scanner.js?v=20";
 import {
   button, errorBox, fill, h, icon, mountShell, params, passwordField, showError, submitWith,
-} from "./ui.js?v=19";
+} from "./ui.js?v=20";
 
 const { main } = mountShell({ title: "Sign in", hideTabs: true });
 

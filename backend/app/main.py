@@ -37,7 +37,10 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
     )
     configure_upload_limit(settings.uploads_per_minute)
 
-    # Added last = runs first. Order: headers -> host check -> body size -> cross-site check -> CORS.
+    # Added last = runs first. Order: headers -> host check -> CORS -> cross-site check -> body size -> app.
+    # Body limit is innermost so early 413 responses still pass through CORS (two-server setup).
+    application.add_middleware(BodyLimitMiddleware)
+    application.add_middleware(OriginCheckMiddleware)
     origins, origin_regex = cors_settings()
     if origins or origin_regex:
         application.add_middleware(
@@ -48,8 +51,6 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type"],
         )
-    application.add_middleware(OriginCheckMiddleware)
-    application.add_middleware(BodyLimitMiddleware)
     hosts = [h.strip() for h in settings.allowed_hosts.split(",") if h.strip()]
     if hosts:
         application.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)

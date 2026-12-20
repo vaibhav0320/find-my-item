@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=19";
+import { api } from "./api.js?v=20";
 import {
-  button, confirmSheet, emptyState, errorBox, h, mountShell, params, pillGroup, plural, showError, thumb, fill } from "./ui.js?v=19";
-import { getActiveHomeId, homeById, homeScope, loadHomes } from "./homes.js?v=19";
-import { placePicker } from "./placepicker.js?v=19";
+  button, confirmSheet, emptyState, errorBox, h, mountShell, params, pillGroup, plural, showError, thumb, fill } from "./ui.js?v=20";
+import { getActiveHomeId, homeById, homeScope, loadHomes } from "./homes.js?v=20";
+import { placePicker } from "./placepicker.js?v=20";
 
 const fromNone = params.get("from") === "none";
 const fromId = !fromNone ? (Number(params.get("from")) || null) : null; // place the items are in now

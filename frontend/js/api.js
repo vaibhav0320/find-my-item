@@ -144,6 +144,31 @@ function redirectToLogin() {
   location.replace(`login.html?next=${encodeURIComponent(page)}`);
 }
 
+function parseErrorBody(raw) {
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function apiErrorMessage(status, body) {
+  if (body && typeof body.detail === "string" && body.detail.trim()) return body.detail.trim();
+  if (body && Array.isArray(body.detail) && body.detail.length) {
+    const first = body.detail[0];
+    if (typeof first === "string") return first;
+    if (first && typeof first.msg === "string") return first.msg;
+  }
+  if (status === 413) {
+    return "That photo or file is too large. Please choose a smaller one and try again.";
+  }
+  if (status === 507) {
+    return "The server is out of storage space. Please delete some photos or things you no longer need.";
+  }
+  return "Something went wrong. Please check what you typed and try again.";
+}
+
 async function request(path, { method = "GET", body, redirectOnAuth = true } = {}) {
   const isForm = body instanceof FormData; // the browser sets the multipart header itself
   const headers = {};
@@ -170,9 +195,8 @@ async function request(path, { method = "GET", body, redirectOnAuth = true } = {
         return new Promise(() => {}); // wait quietly while the browser opens login.html
       }
     }
-    const err = await res.json().catch(() => ({}));
-    const detail = typeof err.detail === "string" ? err.detail : null;
-    throw new Error(detail || "Something went wrong. Please check what you typed and try again.");
+    const err = parseErrorBody(await res.text());
+    throw new Error(apiErrorMessage(res.status, err));
   }
   return res.status === 204 ? null : res.json();
 }
