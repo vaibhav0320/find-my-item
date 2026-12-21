@@ -74,6 +74,7 @@ class HomeOut(BaseModel):
     owner_email: str | None = None
     people: int = 1  # members plus waiting invitations
     people_limit: int = 4
+    is_default: bool = False  # the home that opens first
 
 
 class MemberOut(BaseModel):
@@ -81,8 +82,26 @@ class MemberOut(BaseModel):
     email: str
     role: str
     pending: bool  # invited, but that address has not signed up yet
+    status: str = "active"  # "invited" = has an account but has not answered yet
     is_owner: bool
     is_me: bool
+
+
+class InvitationOut(BaseModel):
+    """What the invited person may see before answering: who asked, which home it is called, and the role."""
+
+    id: int
+    home_name: str
+    invited_by_email: str | None
+    role: str
+
+
+class InvitationAccepted(InvitationOut):
+    home_id: int
+
+
+class DefaultHomeIn(BaseModel):
+    home_id: int
 
 
 class MemberInvite(BaseModel):
@@ -551,6 +570,13 @@ class AuthPasswordUpdate(BaseModel):
 
 class AccountDelete(BaseModel):
     password: str = Field(min_length=1, max_length=MAX_PASSWORD)
+    delete_shared: bool = False  # also delete homes I own that other people use (otherwise they must be handed over)
+
+
+class TransferIn(BaseModel):
+    member_id: int
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD)
+    leave: bool = False  # also leave the home once it has been handed over
 
 
 class MessageOut(BaseModel):
@@ -695,6 +721,12 @@ class PublicModelOut(BaseModel):
     meta: ModelMeta
     glb_bytes: int
     used_by: int
+
+
+class LocationMapTurn(BaseModel):
+    """Turn a shelf or piece of furniture 90° on the room map (same as Rotate in the map editor)."""
+
+    direction: Literal["left", "right"] = "right"
 
 
 class LocationModelSet(BaseModel):

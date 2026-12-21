@@ -164,9 +164,9 @@ ROLE_WORDS = {
 def _invite_html(inviter: str, home_name: str, role: str, has_account: bool, where: str) -> str:
     role_word = ROLE_WORDS.get(role, role)
     how = (
-        "Sign in to Find My Item with this email address and it will be in your list of homes."
+        "Sign in to Find My Item with this email address, then choose Accept or Decline on the Home page."
         if has_account
-        else "Create an account with this email address and the home will appear as soon as you finish signing up."
+        else "Create an account with this email address. After you sign up you will be asked to accept or decline."
     )
     button = ""
     if where:
@@ -180,14 +180,14 @@ def _invite_html(inviter: str, home_name: str, role: str, has_account: bool, whe
             f"{label}</a></p>"
         )
     detail = (
-        f"{inviter} shared the home \u201c{home_name}\u201d with you as {role_word}."
+        f"{inviter} invited you to join the home \u201c{home_name}\u201d as {role_word}."
     )
     body = _paragraph(detail) + _paragraph(how) + button + _paragraph(
         "If you were not expecting this, you can ignore this email."
     )
     return _layout(
-        preheader=f"{inviter} shared the home {home_name} with you on Find My Item.",
-        heading="A home was shared with you",
+        preheader=f"{inviter} invited you to join the home {home_name} on Find My Item.",
+        heading="You have been invited to a home",
         body_html=body,
     )
 
@@ -196,18 +196,18 @@ def build_invite(to: str, inviter: str, home_name: str, role: str, has_account: 
     msg = EmailMessage()
     msg["From"] = settings.mail_from
     msg["To"] = to
-    msg["Subject"] = f"{inviter} shared the home \u201c{home_name}\u201d with you"
+    msg["Subject"] = f"{inviter} invited you to the home \u201c{home_name}\u201d"
     where = settings.public_frontend_url or settings.public_api_url
     link = f"\nOpen it here: {where}/login.html\n" if where and has_account else (
         f"\nCreate your free account here: {where}/signup.html\n" if where else ""
     )
     how = (
-        "Sign in to Find My Item with this email address and it will be in your list of homes."
+        "Sign in to Find My Item with this email address, then choose Accept or Decline on the Home page."
         if has_account
-        else "Create an account with this email address and the home will appear as soon as you finish signing up."
+        else "Create an account with this email address. After you sign up you will be asked to accept or decline."
     )
     msg.set_content(
-        f"{inviter} shared the home \u201c{home_name}\u201d with you as {ROLE_WORDS.get(role, role)}.\n\n"
+        f"{inviter} invited you to join the home \u201c{home_name}\u201d as {ROLE_WORDS.get(role, role)}.\n\n"
         f"{how}\n{link}\n"
         "If you were not expecting this, you can ignore this email.\n"
     )
@@ -240,3 +240,49 @@ def send_invite(to: str, inviter: str, home_name: str, role: str, has_account: b
             log.warning("DEV MAIL to=%s purpose=invite home=%s role=%s", to, home_name, role)
     except Exception:  # noqa: BLE001
         log.error("Could not send an invitation email (backend=%s)", settings.mail_backend, exc_info=False)
+
+
+def build_transfer_notice(to: str, previous_owner: str, home_name: str) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = settings.mail_from
+    msg["To"] = to
+    msg["Subject"] = f"You are now the owner of \u201c{home_name}\u201d"
+    text = (
+        f"{previous_owner} handed the home \u201c{home_name}\u201d over to you. You are now its owner and an administrator. "
+        "Its photos now count toward your storage, and the home can only be handed on by you."
+    )
+    msg.set_content(text + "\n\nIf this is a surprise, you can open Find My Item and check the Sharing page of that home.\n")
+    msg.add_alternative(
+        _layout(
+            preheader=f"{previous_owner} handed {home_name} over to you.",
+            heading="You now own a home",
+            body_html=_paragraph(text) + _paragraph("If this is a surprise, open Find My Item and check the Sharing page of that home."),
+        ),
+        subtype="html",
+    )
+    return msg
+
+
+def send_transfer_notice(to: str, previous_owner: str, home_name: str) -> None:
+    """Tell the new owner. Never raises, never contains a code."""
+    try:
+        msg = build_transfer_notice(to, previous_owner, home_name)
+        backend = settings.mail_backend
+        if backend == "smtp":
+            _send_smtp(msg)
+        elif backend == "file":
+            path = settings.mail_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            line = {
+                "to": to,
+                "purpose": "transfer",
+                "home": home_name,
+                "from": previous_owner,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line) + "\n")
+        else:
+            log.warning("DEV MAIL to=%s purpose=transfer home=%s", to, home_name)
+    except Exception:  # noqa: BLE001
+        log.error("Could not send an ownership email (backend=%s)", settings.mail_backend, exc_info=False)

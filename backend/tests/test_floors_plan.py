@@ -309,3 +309,53 @@ def test_room_interior_furniture_and_door_widths(client):
     )
 
 
+def test_turn_on_map_rotates_room_furniture(client):
+    ground = client.get("/api/floors").json()[0]
+    living = make(client, "Living")
+    assert put(client, slot(living, ground["id"], 2, 2, w=10, h=8)).status_code == 200
+    sofa = client.post(
+        "/api/locations",
+        json={"name": "Sofa", "parent_id": living["id"], "type": "Sofa", "position": "Floor"},
+    ).json()
+    assert client.post(f"/api/locations/{living['id']}/turn-on-map", json={"direction": "right"}).status_code == 422
+    turned = client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "right"})
+    assert turned.status_code == 200 and turned.json()["plan_rot"] == 90
+    assert client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "left"}).json()["plan_rot"] == 0
+    res = client.put(
+        "/api/locations/map-layout",
+        json={
+            "positions": [slot(living, ground["id"], 2, 2, w=10, h=8)],
+            "containers": [{"id": sofa["id"], "x": 1, "y": 1, "w": 4, "h": 2, "rot": 0}],
+        },
+    )
+    assert res.status_code == 200
+    assert client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "right"}).status_code == 200
+    by_id = {l["id"]: l for l in client.get("/api/locations").json()}
+    assert by_id[sofa["id"]]["plan_rot"] == 90 and (by_id[sofa["id"]]["plan_w"], by_id[sofa["id"]]["plan_h"]) == (2, 4)
+
+
+def test_turn_on_map_rotates_room_furniture(client):
+    ground = client.get("/api/floors").json()[0]
+    living = make(client, "Living")
+    assert put(client, slot(living, ground["id"], 2, 2, w=10, h=8)).status_code == 200
+    sofa = client.post(
+        "/api/locations",
+        json={"name": "Sofa", "parent_id": living["id"], "type": "Sofa", "position": "Floor"},
+    ).json()
+    assert client.post(f"/api/locations/{living['id']}/turn-on-map", json={"direction": "right"}).status_code == 422
+    turned = client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "right"})
+    assert turned.status_code == 200 and turned.json()["plan_rot"] == 90
+    assert client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "left"}).json()["plan_rot"] == 0
+    res = client.put(
+        "/api/locations/map-layout",
+        json={
+            "positions": [slot(living, ground["id"], 2, 2, w=10, h=8)],
+            "containers": [{"id": sofa["id"], "x": 1, "y": 1, "w": 4, "h": 2, "rot": 0}],
+        },
+    )
+    assert res.status_code == 200
+    assert client.post(f"/api/locations/{sofa['id']}/turn-on-map", json={"direction": "right"}).status_code == 200
+    by_id = {l["id"]: l for l in client.get("/api/locations").json()}
+    assert by_id[sofa["id"]]["plan_rot"] == 90 and (by_id[sofa["id"]]["plan_w"], by_id[sofa["id"]]["plan_h"]) == (2, 4)
+
+

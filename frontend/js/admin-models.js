@@ -1,8 +1,8 @@
 // 3D models administration (administrators only): approve or refuse shared models, manage the public library,
 // and look after any account's private models. Places, things and photos stay hidden from administrators.
-import { api } from "./api.js?v=22";
-import { button, confirmSheet, emptyState, errorBox, fill, h, mountShell, plural, showError } from "./ui.js?v=22";
-import { askText, fmtMb, modelThumb } from "./modelpicker.js?v=22";
+import { api } from "./api.js?v=24";
+import { button, confirmSheet, emptyState, errorBox, fill, h, mountShell, plural, showError } from "./ui.js?v=24";
+import { askText, fmtMb, modelThumb } from "./modelpicker.js?v=24";
 
 const { main } = mountShell({ title: "3D models administration", backHref: "admin-users.html", activeTab: "home", homeSwitcher: false });
 

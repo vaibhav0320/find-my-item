@@ -46,7 +46,7 @@ def test_invite_email_is_themed_and_links_to_signup(monkeypatch):
     plain, html = _parts(msg)
     assert "Sunny Villa" in plain
     assert "https://find.example.test/signup.html" in plain
-    assert "A home was shared with you" in html
+    assert "You have been invited to a home" in html
     assert "Sunny Villa" in html
     assert "an editor (can add, change and move things)" in html
     assert 'href="https://find.example.test/signup.html"' in html

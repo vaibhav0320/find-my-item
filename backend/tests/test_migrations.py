@@ -71,3 +71,17 @@ def test_upgrade_twice_changes_nothing(media_dir):
         assert c.execute(text("SELECT count(*) FROM homemember")).scalar() == 2
         assert c.execute(text("SELECT count(*) FROM floor")).scalar() == 2
     assert "is_admin" not in {col["name"] for col in inspect(eng).get_columns("user")}
+
+
+def test_members_and_users_from_before_invitations_get_their_new_columns():
+    eng = create_engine("sqlite://")
+    with eng.begin() as c:
+        c.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY, email TEXT)'))
+        c.execute(text("CREATE TABLE homemember (id INTEGER PRIMARY KEY, home_id INTEGER, user_id INTEGER, email TEXT, role TEXT)"))
+        c.execute(text("INSERT INTO homemember (home_id, user_id, email, role) VALUES (1, 1, 'a@b.c', 'admin')"))
+    migrations.ensure_user_columns(eng)
+    migrations.ensure_member_columns(eng)
+    migrations.ensure_member_columns(eng)  # harmless the second time
+    assert "default_home_id" in {c["name"] for c in inspect(eng).get_columns("user")}
+    with eng.connect() as c:
+        assert c.execute(text("SELECT status FROM homemember")).all() == [("active",)]

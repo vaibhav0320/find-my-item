@@ -184,11 +184,18 @@ Everyone has their **own account**: places, items and photos are private to the 
   opens the place in **your** account.
 - **Sharing a home.** Every account has its own home and is its administrator. Menu -> **Sharing** (home administrators only can change
   things there) lets you invite another account by email as an **Editor** (add, change, move, remove) or a **Viewer** (look and search
-  only). If that address already has an account the home appears for them at once; if not, the invitation waits and attaches itself when
-  they sign up. A home holds at most **4 people** (`FMI_MAX_MEMBERS_PER_HOME`, waiting invitations count) and you can send 20 invitations
+  only). They get an email, and an **Accept / Decline** card on their Home page (also "Invitations" in the menu). Until they accept they
+  cannot see anything of the home; after accepting it joins their list of homes. If the address has no account yet, the card appears
+  after they sign up with it. Invitations that are not answered yet still count toward the 4 people. With several homes you can choose
+  a **starting home** (the home that opens first when you sign in): under the home switcher ("Make this my starting home") or on
+  **My account**. A home holds at most **4 people** (`FMI_MAX_MEMBERS_PER_HOME`, waiting invitations count) and you can send 20 invitations
   an hour. You can promote someone to administrator, remove people, and anyone except the owner can leave. The person who created a home
   owns it: it is always an administrator and its photos count toward *their* storage. Place codes are per home, so two homes can both
   have a `BED`. "Download my data" only includes homes you administer.
+  **Handing a home over:** the owner opens Sharing, presses **Make owner** next to someone who has joined, and types their password.
+  Its photos and counts are then charged to the new owner (refused, naming the limit, if they could not afford it); the old owner stays
+  an administrator, or can tick "Also leave this home". The new owner gets an email. An owner cannot delete their account while other
+  people use a home they own: hand it over first, or tick "Delete these homes for everyone too" (CLI: `manage_users.py delete you@x --delete-shared`).
 - **Site administrators.** An account can be a *site administrator* (`is_superadmin`). They get **Site administration** in the menu: every account
   with its storage, counts and last sign-in, plus switching an account off/on, changing its storage limit, signing it out everywhere and
   making someone else an administrator (only an administrator can grant or remove that; the server always keeps at least one active

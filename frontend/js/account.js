@@ -1,9 +1,10 @@
 // My account: who I am, how much space I use, change password, download my data, sign out, delete.
-import { api } from "./api.js?v=22";
-import { fmtSize } from "./authkit.js?v=22";
+import { api } from "./api.js?v=24";
+import { fmtSize } from "./authkit.js?v=24";
+import { chooseDefaultHome, loadHomes } from "./homes.js?v=24";
 import {
-  button, confirmSheet, errorBox, fill, h, icon, mountShell, passwordField, showError, submitWith,
-} from "./ui.js?v=22";
+  button, confirmSheet, errorBox, fill, h, icon, mountShell, passwordField, pillGroup, showError, submitWith,
+} from "./ui.js?v=24";
 
 const { main } = mountShell({ title: "My account", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 
@@ -82,7 +83,7 @@ function passwordCard() {
   );
 }
 
-function openDeleteDialog(email) {
+function openDeleteDialog(email, sharedHomes = []) {
   const previous = document.activeElement;
   const close = () => {
     document.removeEventListener("keydown", onKey, true);
@@ -94,6 +95,22 @@ function openDeleteDialog(email) {
   };
   const err = errorBox();
   const pw = passwordField("Your password", { id: "delete-password", autocomplete: "current-password" });
+  const everyone = h("input", { type: "checkbox", id: "delete-shared" });
+  const sharedBox = sharedHomes.length
+    ? h(
+        "div",
+        { class: "notice", id: "delete-shared-box" },
+        h("p", {}, "These homes are used by other people, so they would lose them:"),
+        h(
+          "ul",
+          {},
+          ...sharedHomes.map((x) =>
+            h("li", {}, h("strong", {}, x.name), " \u2013 ", h("a", { href: `home-members.html?home=${x.id}` }, "hand it over instead")),
+          ),
+        ),
+        h("label", { class: "auth-check", for: "delete-shared" }, everyone, h("span", {}, "Delete these homes for everyone too")),
+      )
+    : null;
   const form = h(
     "form",
     {
@@ -104,12 +121,15 @@ function openDeleteDialog(email) {
       onsubmit: (e) =>
         submitWith(e, err, async () => {
           if (!pw.getValue()) throw new Error("Please type your password.");
-          await api.auth.deleteAccount({ password: pw.getValue() });
+          if (sharedHomes.length && !everyone.checked)
+            throw new Error("Hand those homes over first (use the links above), or tick the box to delete them for everyone.");
+          await api.auth.deleteAccount({ password: pw.getValue(), delete_shared: everyone.checked });
           location.replace("login.html");
         }),
     },
     h("h2", { id: "delete-title" }, "Delete my account"),
     h("p", { class: "muted" }, `This removes ${email} with all its places, things and photos for good. Type your password to confirm.`),
+    sharedBox,
     err,
     pw.element,
     h(
@@ -125,7 +145,29 @@ function openDeleteDialog(email) {
   pw.input.focus();
 }
 
-function renderAccount(me) {
+function startingHomeCard(homes) {
+  if (homes.length < 2) return null;
+  const note = h("div", { class: "notice auth-saved-note", role: "status", hidden: true });
+  const current = homes.find((x) => x.is_default) || homes[0];
+  const pills = homes.map((x) => ({
+    key: String(x.id),
+    label: x.name + (x.role === "viewer" ? " (view only)" : x.is_owner ? "" : " (shared)"),
+  }));
+  return h(
+    "section",
+    { class: "card", id: "starting-home" },
+    h("h2", {}, "Starting home"),
+    h("p", { class: "muted" }, "The home that opens first when you sign in, so you do not have to switch every time."),
+    note,
+    pillGroup(pills, String(current.id), async (key) => {
+      await chooseDefaultHome(Number(key));
+      note.textContent = "Saved. This home will open first from now on.";
+      note.hidden = false;
+    }),
+  );
+}
+
+function renderAccount(me, homes) {
   fill(
     main,
     h(
@@ -147,6 +189,7 @@ function renderAccount(me) {
       ),
     ),
     storageCard(me),
+    startingHomeCard(homes),
     passwordCard(),
     h(
       "section",
@@ -171,7 +214,7 @@ function renderAccount(me) {
               "Delete your account and ALL your places, things and photos? This cannot be undone.",
               { confirmLabel: "Yes, continue", danger: true },
             );
-            if (ok) openDeleteDialog(me.email);
+            if (ok) openDeleteDialog(me.email, homes.filter((x) => x.is_owner && x.people > 1));
           },
         }),
       ),
@@ -186,7 +229,8 @@ async function load() {
       location.replace("login.html?next=account.html");
       return;
     }
-    renderAccount(await api.auth.me());
+    const [me, homes] = await Promise.all([api.auth.me(), loadHomes({ force: true })]);
+    renderAccount(me, homes);
   } catch (err) {
     showError(main, err, load);
   }

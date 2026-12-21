@@ -52,7 +52,10 @@ async function rememberToken(out) {
   // Home ids are per account (not always 1), so start on this account's first home.
   try {
     const homes = await request("/api/homes", { redirectOnAuth: false });
-    if (Array.isArray(homes) && homes.length) localStorage.setItem("fmi_active_home_id", String(homes[0].id));
+    if (Array.isArray(homes) && homes.length) {
+      const start = homes.find((x) => x.is_default) || homes[0]; // the home the person chose to open first
+      localStorage.setItem("fmi_active_home_id", String(start.id));
+    }
   } catch {
     /* the pages pick a home themselves if this did not work */
   }
@@ -289,8 +292,8 @@ export const api = {
       await rememberToken(out);
       return out;
     },
-    deleteAccount: async ({ password }) => {
-      await request("/api/auth/account", { method: "DELETE", body: { password }, redirectOnAuth: false });
+    deleteAccount: async ({ password, delete_shared = false }) => {
+      await request("/api/auth/account", { method: "DELETE", body: { password, delete_shared }, redirectOnAuth: false });
       clearAuthToken();
     },
   },
@@ -329,9 +332,15 @@ export const api = {
   },
   // A plain link: the browser downloads a zip with your data (data.json) and your photos.
   backupUrl: () => mediaUrl("/api/backup"),
+  invitations: {
+    list: () => request("/api/invitations"),
+    accept: (id) => request(`/api/invitations/${id}/accept`, { method: "POST" }),
+    decline: (id) => request(`/api/invitations/${id}`, { method: "DELETE" }),
+  },
   homes: {
     list: () => request("/api/homes"),
     create: (body) => request("/api/homes", { method: "POST", body }),
+    setDefault: (homeId) => request("/api/homes/default", { method: "PUT", body: { home_id: homeId } }),
     members: {
       list: (homeId) => request(`/api/homes/${homeId}/members`),
       invite: (homeId, body) => request(`/api/homes/${homeId}/members`, { method: "POST", body }),
@@ -339,6 +348,7 @@ export const api = {
         request(`/api/homes/${homeId}/members/${memberId}`, { method: "PATCH", body: { role } }),
       remove: (homeId, memberId) => request(`/api/homes/${homeId}/members/${memberId}`, { method: "DELETE" }),
       leave: (homeId) => request(`/api/homes/${homeId}/members/me`, { method: "DELETE" }),
+      transfer: (homeId, body) => request(`/api/homes/${homeId}/transfer`, { method: "POST", body }),
     },
   },
   locations: {
@@ -360,6 +370,8 @@ export const api = {
     remove: (id) => request(`/api/locations/${id}`, { method: "DELETE" }),
     // The 3D look on the map. body: { model_id } (mine) | { public_model_id } (library) | {} (plain box shape)
     setModel: (id, body) => request(`/api/locations/${id}/model`, { method: "PUT", body }),
+    turnOnMap: (id, direction = "right") =>
+      request(`/api/locations/${id}/turn-on-map`, { method: "POST", body: { direction } }),
     uploadPhoto: (id, file) => request(`/api/locations/${id}/photo`, { method: "POST", body: fileForm(file) }),
     removePhoto: (id) => request(`/api/locations/${id}/photo`, { method: "DELETE" }),
     items: (id, recursive = false) =>

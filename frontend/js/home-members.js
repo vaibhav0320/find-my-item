@@ -1,11 +1,11 @@
 // Sharing: who is in this home, and what each person may do. Invite by email, change roles, leave.
 // Home administrators manage people; everyone else can see the list and leave.
-import { api } from "./api.js?v=22";
-import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=22";
-import { emailField } from "./authkit.js?v=22";
+import { api } from "./api.js?v=24";
+import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=24";
+import { emailField } from "./authkit.js?v=24";
 import {
-  button, confirmSheet, errorBox, field, fill, h, mountShell, pillGroup, showError, submitWith,
-} from "./ui.js?v=22";
+  button, confirmSheet, errorBox, field, fill, h, mountShell, passwordField, pillGroup, showError, submitWith,
+} from "./ui.js?v=24";
 
 const { main } = mountShell({ title: "Sharing", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 
@@ -52,9 +52,10 @@ function memberCard(m, isAdmin) {
       m.is_me ? tag("You") : null,
       m.is_owner ? tag("Owner", "admin") : null,
       m.pending ? tag("Waiting to sign up", "off") : null,
+      m.status === "invited" && !m.pending ? tag("Invited, no answer yet", "off") : null,
       tag(ROLE_LABEL[m.role]),
     ),
-    h("p", { class: "muted small" }, ROLE_HELP[m.role]),
+    h("p", { class: "muted small" }, m.status === "invited" ? `Will be ${ROLE_LABEL[m.role].toLowerCase()} once they accept. ${ROLE_HELP[m.role]}` : ROLE_HELP[m.role]),
     isAdmin && !m.is_owner
       ? h(
           "div",
@@ -63,7 +64,10 @@ function memberCard(m, isAdmin) {
           h(
             "div",
             { class: "actions" },
-            button(m.is_me ? "Leave this home" : "Remove from this home", {
+            home.is_owner && !m.pending && m.status === "active"
+              ? button("Make owner", { iconName: "key", onclick: () => openTransferDialog(m) })
+              : null,
+            button(m.is_me ? "Leave this home" : m.status === "invited" ? "Cancel invitation" : "Remove from this home", {
               danger: true,
               iconName: "close",
               onclick: async () => {
@@ -79,6 +83,59 @@ function memberCard(m, isAdmin) {
         )
       : null,
   );
+}
+
+function openTransferDialog(m) {
+  const previous = document.activeElement;
+  const close = () => {
+    document.removeEventListener("keydown", onKey, true);
+    overlay.remove();
+    if (previous && previous.focus) previous.focus();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  const dialogErr = errorBox();
+  const pw = passwordField("Your password", { id: "transfer-password", autocomplete: "current-password" });
+  const leaveBox = h("input", { type: "checkbox", id: "transfer-leave" });
+  const form = h(
+    "form",
+    {
+      class: "auth-modal",
+      id: "transfer-form",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": "transfer-title",
+      onsubmit: (e) =>
+        submitWith(e, dialogErr, async () => {
+          if (!pw.getValue()) throw new Error("Please type your password.");
+          await api.homes.members.transfer(home.id, { member_id: m.id, password: pw.getValue(), leave: leaveBox.checked });
+          close();
+          await loadHomes({ force: true });
+          if (leaveBox.checked) location.replace("index.html");
+          else await load();
+        }),
+    },
+    h("h2", { id: "transfer-title" }, "Hand over this home"),
+    h(
+      "p",
+      {},
+      `${m.email} will own \u201c${home.name}\u201d. Its photos then count toward their storage, and only they can hand it on. You stay an administrator unless you also leave.`,
+    ),
+    dialogErr,
+    pw.element,
+    h("label", { class: "auth-check", for: "transfer-leave" }, leaveBox, h("span", {}, "Also leave this home")),
+    h(
+      "div",
+      { class: "actions" },
+      button("Hand it over", { type: "submit", primary: true, iconName: "key" }),
+      button("Cancel", { onclick: close }),
+    ),
+  );
+  const overlay = h("div", { class: "auth-backdrop", onclick: (e) => { if (e.target === overlay) close(); } }, form);
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(overlay);
+  pw.input.focus();
 }
 
 async function leave() {
@@ -109,13 +166,13 @@ function inviteCard() {
           await load();
           const fresh = document.getElementById("invite-note");
           if (fresh) {
-            fresh.textContent = `We told ${address}. If they have no account yet, the home appears as soon as they sign up with that address.`;
+            fresh.textContent = `We invited ${address}. The home appears for them once they accept. If they have no account yet, they are asked after they sign up with that address.`;
             fresh.hidden = false;
           }
         }),
     },
     h("h2", {}, "Invite someone"),
-    h("p", { class: "muted" }, "They will see this home in their own account. Your photos still count toward your storage."),
+    h("p", { class: "muted" }, "They get an email and choose Accept or Decline. Until they accept they cannot see anything. Your photos still count toward your storage."),
     formErr,
     email.element,
     h(

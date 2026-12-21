@@ -12,11 +12,31 @@ alwaysApply: true
 - UI is for older / non-technical users: large text and tap targets, picture + label together,
   plain words, confirm before delete, breadcrumbs everywhere, thumbnail on every list row/tile.
 - Never insert user text with innerHTML in the frontend; use the `h()` helper (textContent).
+- Cache-busting: all HTML/JS asset URLs use `?v=18`; bump them all together (perl) after frontend changes.
 - Frontend gotchas (each caused a real bug): never call raw `el.replaceChildren(...)` (prints "null", no array
   flattening) - use `fill(el, ...)`; printable labels use `.print-label` (not `.label`, which styles form headings);
   keep the global `[hidden]{display:none !important}`; after frontend changes run `scripts/e2e/run.sh`.
 - Never use native `confirm()`/`alert` for confirmations: use `confirmSheet()` from `ui.js` (e2e presses it automatically; never put `.sheet` on non-confirm modals because e2e's MutationObserver auto-clicks `.sheet` buttons).
-- Authentication & image/download URLs: all data/photo/QR/backup API routes use `Depends(require_auth)` (`services/auth.py`). In the frontend, always build API image/download URLs with `mediaUrl(path)` from `js/api.js` (not raw `API_BASE + path`) so cross-origin fallback tokens work alongside the `fmi_session` cookie. `FMI_AUTH_MODE=home_bypass` is for home LAN; cloud/Docker uses `FMI_AUTH_MODE=always` + `FMI_SERVE_FRONTEND=1`.
+- Accounts (no shared password, no home-network bypass): e-mail + password, and a 6-digit e-mailed code BEFORE the account exists
+  (`routers/auth.py`, `services/auth.py`, `services/mail.py`). Every data route depends on `current_user`; DB access in those routes
+  MUST use `get_session` (owner-scoped by `app/scope.py`: every query on Home/Location/Floor/Item/Photo/AppConfig is filtered by
+  `owner_id`, new rows are stamped automatically). `get_db` is unscoped: only for auth routes and `/l/{code}`. A new owned table needs
+  `owner_id` + an entry in `OWNED_MODELS` + an isolation test in `tests/test_isolation.py`.
+- Every write path that stores data checks quotas (`services/quota.py`): photo bytes per account, item/place/home counts, upload rate,
+  free disk, megapixels. New upload or create endpoints must call them. Never log or print codes, tokens or passwords.
+- Frontend auth/image URLs: build API image/download URLs with `mediaUrl(path)` from `js/api.js`. Public pages (no redirect to sign-in):
+  `login`, `signup`, `verify`, `forgot`. Everything else redirects signed-out visitors to `login.html`. `api.auth.*` handles tokens;
+  the token is only kept in localStorage in two-server mode. Home ids are per account (never assume `1`).
+- Security (`app/security.py`, `scripts/serve_frontend.py`): strict CSP, so no inline `<script>`, no `style="..."` attributes and no inline
+  event handlers in HTML or JS. Set styles via CSSOM (`el.style.x`, or `style:` in `h()`). `html:` in `h()` takes only static `<svg>`.
+  Any new origin the pages call must be added to the CSP (`csp_for_page`). The e2e run fails on a CSP violation.
+- Admin: `User.is_superadmin` (site administrator) / `User.disabled`. Every `/api/admin/*` route depends on `require_admin` (checked against the DB each request) and
+  uses `get_db` ONLY for user rows and aggregate counts/sums; admins never read owned content (tests/test_admin.py proves 404 on it). Keep
+  at least one active admin (server guard + CLI), an admin cannot disable themselves. New `User` columns need an entry in `USER_COLUMNS`
+  (`database.ensure_user_columns`), since `create_all` does not alter existing tables. In `api.js` admin calls use `redirectOnAuth: false`
+  (a 403 means "not an admin", not "sign in").
+- Config: `FMI_MAIL_BACKEND=console|smtp|file` (`file` for tests/e2e), `FMI_USER_QUOTA_MB` and the other limits in `config.py` /
+  `backend/.env.example`. Manage accounts with `backend/scripts/manage_users.py`.
 - Every page needs `viewport-fit=cover`; keep fixed bars padded with `env(safe-area-inset-*)`.
 - Text size is a class on `<html>` (`text-large` / `text-xlarge`); size everything in `rem`, never fixed px (except the
   tab captions and the "A" buttons), and keep those rules inside `@media screen`. Check no horizontal scroll at 390px.
@@ -34,3 +54,14 @@ alwaysApply: true
   the room). Drag uses window pointer listeners + `touch-action:none`; never rebuild the dragged element mid-drag (move styles in place).
   Every drag action needs a button/keyboard twin. Rooms may not overlap (checked in the browser and in `PUT /api/locations/map-layout`).
   After a model change run `init_db()` once on the real DB (some tests use it); e2e drags must scroll the plan into view first.
+
+- Landing page: `welcome.html` + `js/welcome.js` + `css/welcome.css` (all classes `.lp-`; built with `h()`, static SVG via `html:`, no inline styles). Signed-out visit to bare `index.html` is redirected to `welcome.html` (`redirectToLogin` in `api.js`); deep links still go to `login.html?next=`. Signed-in visitors on `welcome.html` are sent to `index.html`. When a major feature ships, add/adjust a card in `features()`.
+- 3D models: two stores. Private `Model3D` (owner-scoped, listed in `OWNED_MODELS`) and global `PublicModel` (NO `owner_id`; `get_db`; publish = file copy after admin approval).
+  Places hold `Location.model_id` / `public_model_id`; deleting or unpublishing detaches them (they fall back to the box). Deliberate, models-only exception to
+  "admins never read owned content": admins may view/download/delete every private model (logged in `ModelAdminLog`). Server only validates/stores GLB + sprite PNG
+  (no Draco/Meshopt/KTX2 because CSP forbids WASM); the browser (`model3d.js`, lazy three.js) renders the 16-angle sprite sheet in the map's projection (`isoconst.js`).
+  Frontend admin flag is `is_superadmin`. Model limits are separate from photo quota. New pages for models use their own script (`models`, `model-new`, `model-view`, `admin-models`).
+- Cache-busting is now `?v=24`. e2e: put `/opt/homebrew/bin` on PATH, stop servers first; failures save `scripts/e2e/screenshots/FAIL-n.png`.
+- Shared homes: access is by `HomeMember` (roles admin/editor/viewer), NOT by owner. Every row in a home has `home_id`; `owner_id` on it is the HOME OWNER (the account charged for it), so quota/count helpers take an owner id and use `execution_options(fmi_unscoped=True)`. `scope.py` filters by `home_id IN (my homes)` and refuses writes for viewers; new home-bound rows MUST be given a `home_id`. `HomeMember` is not auto-filtered: check the caller's role in the route (`scope.require_home_role`). Place codes are unique per home; photos live in `media/h<home_id>/`. New columns on existing tables go in `app/migrations.py` (idempotent), never only in the model. Viewer UI: mark write controls with `needsEdit` / class `needs-edit`; the server remains the real check.
+- Invitations: a `HomeMember` is `status="invited"` until the invitee accepts; only `status="active"` rows grant access (`scope.reload_scope`). New code that lists "my homes" must go through the scope, never query `HomeMember` for access. A person's starting home is `User.default_home_id`; use `services/homes.default_home_id()` instead of "first home".
+- Ownership: `Home.owner_id` only changes through `services/transfer.py` (re-stamps every row in the home in the same transaction, checks the new owner's limits). Never delete an owner's account without `owned_shared_homes` being empty or `delete_shared` set.

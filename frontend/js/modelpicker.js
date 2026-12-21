@@ -1,7 +1,7 @@
 // Shared pieces for 3D models: a thumbnail drawn from the sprite sheet, and the "Choose a 3D look" dialog.
 // (No WebGL here: the sprite sheet is an ordinary picture, so the map and these lists stay light.)
-import { api, mediaUrl } from "./api.js?v=22";
-import { button, errorBox, fill, h, icon } from "./ui.js?v=22";
+import { api, mediaUrl } from "./api.js?v=24";
+import { button, errorBox, fill, h, icon } from "./ui.js?v=24";
 
 export const fmtMb = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 

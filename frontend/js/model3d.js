@@ -6,7 +6,7 @@
 //   2. shows it so they can pick the front (`createViewer`),
 //   3. draws it from 16 camera angles with the map's own projection into one picture (`makeSprites`),
 //      which the map then shows instead of the plain box shape.
-import { C1, C2 } from "./isoconst.js?v=22";
+import { C1, C2 } from "./isoconst.js?v=24";
 
 let threePromise = null;
 export function loadThree() {

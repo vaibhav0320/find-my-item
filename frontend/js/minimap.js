@@ -3,10 +3,10 @@
 // - When Unlocked, drag left/right on the 3D map (or use ↺ 45° / ↻ 45° / Reset buttons) to rotate smoothly through 360°.
 // - Front-facing walls automatically lower as cutaway walls so shelves, tables, sofas, beds, and doors on all 4 walls are visible.
 // - Tap any room floor or 3D furniture/shelf/cabinet to open that place; tap any stairs to jump to the connected floor.
-import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=22";
-import { button, fill, h, icon } from "./ui.js?v=22";
-import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=22";
-import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=22";
+import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=24";
+import { button, fill, h, icon } from "./ui.js?v=24";
+import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=24";
+import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=24";
 
 export const MIN_ZOOM = 1;
 export const ZOOM_STEP = 0.25;

@@ -1,5 +1,11 @@
 # Active Context
 
+## Latest: ownership transfer + shared-home account deletion (assets `?v=24`)
+- Owner hands a home to a member (password, quota checks, atomic, email); owner can't delete the account while others use an owned home unless they delete it for everyone. 378 backend tests (`tests/test_transfer.py`, 12), e2e http + https green. Still open: scan "Which home?" chooser, site settings page, viewer UI still shows the floor-plan edit controls, item moves between homes of different owners don't re-check quota/move files. Occasional e2e flake: right after sign-out the login page may not have rendered `.auth-link` yet (steps "forgot password" / "delete account" failed once, passed on rerun).
+
+## Latest: accept/decline invitations + default home (assets `?v=23`)
+- Invited people see nothing until they accept (`HomeMember.status`), Accept/Decline cards on the Home page + menu entry; "starting home" (`User.default_home_id`) chosen under the switcher or on My account and used at sign-in. 365 backend tests; e2e http run with the new sharing steps green. Details in `systemPatterns.md`.
+
 ## Latest: invite people to a home (assets `?v=21`)
 - Home owners/admins invite by email (Editor/Viewer) on `home-members.html`; existing accounts get access at once, new addresses attach at sign-up; 4 people per home; invite email (HTML + text) via `send_invite`. Roles enforced in `scope.py`, quotas charged to the owner, per-home place codes/photo folders, migrations in `app/migrations.py`. Details in `systemPatterns.md` ("Shared homes and roles").
 - Verified: 358 backend tests, e2e http run with 5 new sharing steps all passing, https run green. Not built yet: ownership transfer, shared-home rules at account deletion, scan chooser, site settings page (see systemPatterns).

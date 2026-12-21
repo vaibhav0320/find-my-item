@@ -1161,29 +1161,57 @@ const totalTimer = setTimeout(() => {
     await page.click('button[aria-label="Normal text"]');
   });
 
-  await step("sharing: a viewer can look but the server refuses every change", async () => {
+  await step("sharing: an invited person sees nothing of the home until they accept", async () => {
     const login = await api("/api/auth/login", { method: "POST", body: { email: EMAIL, password: PASSWORD }, token: "", withStatus: true });
     memberToken = login.data.token;
     const homes = await api("/api/homes", { token: memberToken });
-    const shared = homes.find((x) => x.id === sharedHomeId);
-    expect(shared && shared.role === "viewer" && !shared.is_owner && shared.owner_email === ADMIN_EMAIL, "shared home missing for the viewer");
-    const refused = await api("/api/items", { method: "POST", body: { name: "Viewer item", home_id: sharedHomeId }, token: memberToken, withStatus: true });
-    expect(refused.status === 403, `viewer write should be 403, got ${refused.status}`);
+    expect(!homes.some((x) => x.id === sharedHomeId), "an invited person must not see the home yet");
+    const waiting = await api("/api/invitations", { token: memberToken });
+    expect(waiting.length === 1 && waiting[0].role === "viewer" && waiting[0].invited_by_email === ADMIN_EMAIL, "the invitation is missing");
+    const peek = await api(`/api/homes/${sharedHomeId}/members`, { token: memberToken, withStatus: true });
+    expect(peek.status === 404, "an invited person must not read the people list");
+    expect(/Invited, no answer yet/.test(await page.$eval(`.user-card[data-email="${EMAIL}"]`, (e) => e.innerText)), "the owner should see the invitation as unanswered");
   });
 
-  await step("sharing: a viewer sees the home without any editing controls", async () => {
+  await step("sharing: the invited person accepts on the Home page and then sees the home read-only", async () => {
     await signOutInBrowser();
     await uiLogin(EMAIL, PASSWORD);
-    await page.evaluate((id) => localStorage.setItem("fmi_active_home_id", String(id)), sharedHomeId);
-    await go("index.html", "#main");
+    await page.waitForSelector(".invite-card", { timeout: 8000 });
+    expect((await pageText()).includes("invited you to join") && (await pageText()).includes("You will not see anything"), "invitation text missing");
+    await page.click('button[aria-label="Menu"]');
+    await page.waitForSelector(".burger-popup:not([hidden])", { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector(".burger-popup")?.innerText.includes("Invitations (1)"), { timeout: 5000 });
+    await page.click('button[aria-label="Menu"]');
+    await shot("30-invitation");
+    await clickText(".invite-card button", "Accept");
+    await page.waitForFunction(() => document.querySelector(".invite-card")?.innerText.includes("You joined"), { timeout: 8000 });
+    await clickText(".invite-card button", "Open it now");
+    await page.waitForFunction(() => !document.querySelector(".invite-card"), { timeout: 8000 });
     await page.waitForFunction(() => document.documentElement.classList.contains("read-only"), { timeout: 8000 });
     const hiddenAdd = await page.$eval(".tab.needs-edit", (e) => getComputedStyle(e).display === "none");
     expect(hiddenAdd, "the Add tab should be hidden for a viewer");
     expect((await pageText()).includes("You can look at this home but not change it."), "view-only note missing");
-    await shot("30-viewer-home");
+    await shot("31-viewer-home");
+    const refused = await api("/api/items", { method: "POST", body: { name: "Viewer item", home_id: sharedHomeId }, token: memberToken, withStatus: true });
+    expect(refused.status === 403, `viewer write should be 403, got ${refused.status}`);
     await go("add.html", "#main");
     await page.waitForFunction(() => document.documentElement.classList.contains("view-only-page"), { timeout: 8000 });
     expect(await page.$eval("#main", (e) => getComputedStyle(e).display === "none"), "the add form should be hidden for a viewer");
+  });
+
+  await step("sharing: choosing a starting home means it opens first after signing in", async () => {
+    await go("account.html", "#starting-home");
+    await clickText("#starting-home .pill", "(view only)");
+    await page.waitForFunction(() => document.querySelector("#starting-home")?.innerText.includes("Saved"), { timeout: 8000 });
+    await signOutInBrowser();
+    await uiLogin(EMAIL, PASSWORD);
+    const active = await page.evaluate(() => localStorage.getItem("fmi_active_home_id"));
+    expect(Number(active) === sharedHomeId, `the starting home should open first, got ${active}`);
+    await go("index.html", "#main");
+    await page.waitForFunction(() => document.querySelector(".home-switcher")?.innerText.includes("\u2605"), { timeout: 8000 });
+    await shot("32-starting-home");
+    const homes = await api("/api/homes", { token: memberToken });
+    expect(homes.find((x) => x.is_default)?.id === sharedHomeId, "the server should remember the starting home");
     await signOutInBrowser();
     await uiLogin(ADMIN_EMAIL, ADMIN_PASSWORD);
   });
@@ -1210,6 +1238,69 @@ const totalTimer = setTimeout(() => {
     const homes = await api("/api/homes", { token: memberToken });
     expect(!homes.some((x) => x.id === sharedHomeId), "a removed person still sees the home");
     expect(!(await memberCard(EMAIL)), "card still on the page");
+  });
+
+
+  await step("sharing: declining an invitation makes it disappear and shares nothing", async () => {
+    const again = await api(`/api/homes/${sharedHomeId}/members`, { method: "POST", body: { email: EMAIL, role: "editor" }, token: secondToken, withStatus: true });
+    expect(again.status === 201, `could not invite again (${again.status})`);
+    await signOutInBrowser();
+    await uiLogin(EMAIL, PASSWORD);
+    await page.waitForSelector(".invite-card", { timeout: 8000 });
+    await clickText(".invite-card button", "Decline");
+    await page.waitForFunction(() => !document.querySelector(".invite-card"), { timeout: 8000 });
+    expect(dialogs.some((d) => d.includes("Decline the invitation")), "decline confirm sheet did not appear");
+    expect((await api("/api/invitations", { token: memberToken })).length === 0, "the invitation should be gone");
+    const homes = await api("/api/homes", { token: memberToken });
+    expect(!homes.some((x) => x.id === sharedHomeId), "a declined home must not appear");
+    await signOutInBrowser();
+    await uiLogin(ADMIN_EMAIL, ADMIN_PASSWORD);
+  });
+
+
+  await step("sharing: an owner cannot delete an account while people use the home, but can hand it over", async () => {
+    // EMAIL joins again (through the API) so the owner's home is shared
+    const inv = await api(`/api/homes/${sharedHomeId}/members`, { method: "POST", body: { email: EMAIL, role: "editor" }, token: secondToken, withStatus: true });
+    expect(inv.status === 201, "could not invite again");
+    const waiting = await api("/api/invitations", { token: memberToken });
+    const joined = await api(`/api/invitations/${waiting[0].id}/accept`, { method: "POST", token: memberToken, withStatus: true });
+    expect(joined.status === 200, "could not accept");
+
+    // 1. deleting the account is blocked until the home is handed over
+    await go("account.html", "#main");
+    await clickText("button", "Delete my account");
+    await page.waitForSelector("#delete-shared-box", { timeout: 8000 });
+    expect((await page.$eval("#delete-shared-box", (e) => e.innerText)).includes("hand it over instead"), "the shared homes should be listed");
+    await page.type("#delete-password", ADMIN_PASSWORD);
+    await clickText(".auth-modal button", "Delete everything");
+    await page.waitForSelector(".auth-modal .notice.error:not([hidden])", { timeout: 8000 });
+    expect((await page.$eval(".auth-modal .notice.error", (e) => e.innerText)).includes("Hand those homes over first"), "blocked-delete message missing");
+    await shot("33-delete-blocked");
+    await clickText(".auth-modal button", "Cancel");
+
+    // 2. the owner hands the home to EMAIL on the Sharing page
+    await go(`home-members.html?home=${sharedHomeId}`, "#invite-form");
+    await cardClick(EMAIL, "Make owner");
+    await page.waitForSelector("#transfer-form", { timeout: 8000 });
+    await page.type("#transfer-password", ADMIN_PASSWORD);
+    await shot("34-hand-over");
+    await clickText("#transfer-form button", "Hand it over");
+    await page.waitForFunction((e) => /Owner/.test(document.querySelector(`.user-card[data-email="${e}"]`)?.innerText || ""), { timeout: 8000 }, EMAIL);
+    const theirs = (await api("/api/homes", { token: memberToken })).find((x) => x.id === sharedHomeId);
+    expect(theirs && theirs.is_owner && theirs.role === "admin", "the new owner should own the home");
+    const old = (await api("/api/homes", { token: secondToken })).find((x) => x.id === sharedHomeId);
+    expect(old && !old.is_owner && old.role === "admin", "the previous owner stays an administrator");
+
+    // 3. hand it back (through the API) so the next sections find things as they were
+    const list = await api(`/api/homes/${sharedHomeId}/members`, { token: memberToken });
+    const back = list.find((m) => m.email === ADMIN_EMAIL);
+    const res = await api(`/api/homes/${sharedHomeId}/transfer`, { method: "POST", body: { member_id: back.id, password: PASSWORD }, token: memberToken, withStatus: true });
+    expect(res.status === 200, `handing it back failed (${res.status})`);
+    const owner = (await api("/api/homes", { token: secondToken })).find((x) => x.id === sharedHomeId);
+    expect(owner && owner.is_owner, "the original owner should own the home again");
+    // EMAIL leaves, as it was
+    const mine = (await api(`/api/homes/${sharedHomeId}/members`, { token: secondToken })).find((m) => m.email === EMAIL);
+    await api(`/api/homes/${sharedHomeId}/members/${mine.id}`, { method: "DELETE", token: secondToken });
   });
 
 

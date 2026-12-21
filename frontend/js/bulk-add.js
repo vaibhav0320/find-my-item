@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=22";
-import { getActiveHomeId, homeScope } from "./homes.js?v=22";
+import { api } from "./api.js?v=24";
+import { getActiveHomeId, homeScope } from "./homes.js?v=24";
 import {
-  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=22";
-import { placePicker } from "./placepicker.js?v=22";
+  button, emptyState, errorBox, fileButton, h, mountShell, params, plural, showError, stepper, submitWith, fill } from "./ui.js?v=24";
+import { placePicker } from "./placepicker.js?v=24";
 
 const startNoPlace = params.get("location_id") === "none";
 const presetId = !startNoPlace ? (Number(params.get("location_id")) || null) : null;

@@ -1,5 +1,5 @@
 // Which property (city flat, beach house, ...) is active on this device.
-import { api } from "./api.js?v=22";
+import { api } from "./api.js?v=24";
 
 const ACTIVE_HOME_KEY = "fmi_active_home_id";
 let homesCache = null;
@@ -52,7 +52,7 @@ export async function loadHomes({ force = false } = {}) {
       homesCache = rows;
       const active = getActiveHomeId();
       if (!rows.some((h) => h.id === active) && rows.length) {
-        setActiveHomeId(rows[0].id);
+        setActiveHomeId(defaultHomeOf(rows).id); // the chosen starting home, else the first
       }
       syncReadOnly();
       return rows;
@@ -61,6 +61,16 @@ export async function loadHomes({ force = false } = {}) {
       homesInflight = null;
     });
   return homesInflight;
+}
+
+export function defaultHomeOf(homes) {
+  return homes.find((h) => h.is_default) || homes[0];
+}
+
+/** Make this the home that opens first on every device. */
+export async function chooseDefaultHome(homeId) {
+  homesCache = await api.homes.setDefault(homeId);
+  return homesCache;
 }
 
 export function activeHomeName(homes) {

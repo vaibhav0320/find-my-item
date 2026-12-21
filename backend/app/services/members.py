@@ -3,7 +3,7 @@
 from sqlalchemy import update
 from sqlmodel import Session, func, select
 
-from ..models import HomeMember, User
+from ..models import Home, HomeMember, User
 
 
 def people_count(session: Session, home_id: int) -> int:
@@ -12,7 +12,7 @@ def people_count(session: Session, home_id: int) -> int:
 
 
 def attach_pending_invites(db: Session, user: User) -> int:
-    """Give a new account every home it was invited to before it existed. Returns how many."""
+    """Hand a new account the invitations sent to its address before it existed (still to be accepted)."""
     result = db.exec(
         update(HomeMember)
         .where(HomeMember.email == user.email, HomeMember.user_id.is_(None))  # type: ignore[union-attr]
@@ -20,3 +20,19 @@ def attach_pending_invites(db: Session, user: User) -> int:
     )
     db.commit()
     return result.rowcount or 0
+
+
+def owned_shared_homes(db: Session, user_id: int) -> list[Home]:
+    """Homes this account owns that somebody else belongs to (or is invited to)."""
+    owned = db.exec(select(Home).where(Home.owner_id == user_id)).all()
+    shared = []
+    for home in owned:
+        others = db.exec(
+            select(func.count()).select_from(HomeMember).where(
+                HomeMember.home_id == home.id,
+                (HomeMember.user_id.is_(None)) | (HomeMember.user_id != user_id),  # type: ignore[union-attr]
+            )
+        ).one()
+        if others:
+            shared.append(home)
+    return shared

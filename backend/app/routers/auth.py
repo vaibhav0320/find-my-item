@@ -41,7 +41,7 @@ from ..services.auth import (
     verify_password_hash,
 )
 from ..services.homes import create_home
-from ..services.members import attach_pending_invites
+from ..services.members import attach_pending_invites, owned_shared_homes
 from ..services.mail import send_code
 
 log = logging.getLogger("fmi.auth")
@@ -300,7 +300,15 @@ def delete_account(
     if not verify_password_hash(body.password, user.password_hash):
         ratelimit.password_user.hit(key)
         raise HTTPException(401, "That password did not match.")
-    log.info("account deleted id=%s", user.id)
+    shared = owned_shared_homes(db, user.id)
+    if shared and not body.delete_shared:
+        names = ", ".join(f"\u201c{h.name}\u201d" for h in shared)
+        raise HTTPException(
+            409,
+            f"You own homes that other people use: {names}. Hand each one over to someone else first "
+            "(Sharing, then Transfer ownership), or choose to delete them for everyone too.",
+        )
+    log.info("account deleted id=%s (shared homes deleted: %s)", user.id, len(shared))
     delete_user_data(db, user)
     res = Response(status_code=204)
     res.delete_cookie(key=COOKIE_NAME, path="/", secure=is_secure_request(request), samesite="lax")
