@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=20";
-import { adoptHomeFromRecord, homeScope } from "./homes.js?v=20";
-import { homeMinimap } from "./minimap.js?v=20";
+import { api } from "./api.js?v=21";
+import { adoptHomeFromRecord, homeScope } from "./homes.js?v=21";
+import { homeMinimap } from "./minimap.js?v=21";
 import {
   button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
-  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=20";
+  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=21";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });
@@ -178,6 +178,7 @@ function render(loc, children, items, parentHref, allLocations, floors) {
       { class: "actions" },
       button("Remove this place", {
         danger: true,
+        needsEdit: true,
         iconName: "trash",
         onclick: async () => {
           if (!(await confirmSheet(`Remove "${loc.name}"? This cannot be undone.`, { confirmLabel: "Remove it", danger: true }))) return;

@@ -1,5 +1,12 @@
 # Active Context
 
+## Latest: invite people to a home (assets `?v=21`)
+- Home owners/admins invite by email (Editor/Viewer) on `home-members.html`; existing accounts get access at once, new addresses attach at sign-up; 4 people per home; invite email (HTML + text) via `send_invite`. Roles enforced in `scope.py`, quotas charged to the owner, per-home place codes/photo folders, migrations in `app/migrations.py`. Details in `systemPatterns.md` ("Shared homes and roles").
+- Verified: 358 backend tests, e2e http run with 5 new sharing steps all passing, https run green. Not built yet: ownership transfer, shared-home rules at account deletion, scan chooser, site settings page (see systemPatterns).
+
+## Latest: themed HTML email templates
+- `services/mail.py` now sends multipart mail: existing plain text + themed HTML alternative for signup/reset codes and home-share invites (warm cream `#faf6f0`, surface `#fffdf9`, terracotta `#b84a24` header, large monospace code panel, invite CTA button; inline styles + tables for email clients, no external assets). Invite fields are HTML-escaped. `tests/test_mail.py` (5 tests); full backend suite 358 passed; previews rendered headlessly and checked visually. Real Brevo inbox rendering not yet exercised.
+
 ## Current focus
 **3D model library (done, assets `?v=19`).** People upload their own `.glb` furniture models (sofa, lamp, bed...), the browser turns them into a 16-angle sprite sheet that matches the map's isometric projection, and places use them instead of the plain box shape. No scanning / model creation in the app.
 - Two stores: private `Model3D` (owner-scoped, in `OWNED_MODELS`) and global `PublicModel` (`pending|public|rejected`, NO `owner_id`, unscoped). Publishing = "Share with everyone" request -> an administrator approves -> files are COPIED into `media/models/public/` (so deleting the private one never breaks the public one). `Location.model_id` / `public_model_id` (no FKs; deleting/unpublishing detaches places with a bulk UPDATE so they fall back to the box).

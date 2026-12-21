@@ -3,7 +3,7 @@
     cd backend
     ../.venv/bin/python scripts/manage_users.py list
     ../.venv/bin/python scripts/manage_users.py create alice@example.com 'a good password'  # skips the email code
-    ../.venv/bin/python scripts/manage_users.py make-superadmin alice@example.com     # may open Administration
+    ../.venv/bin/python scripts/manage_users.py make-superadmin alice@example.com     # may open Site administration
     ../.venv/bin/python scripts/manage_users.py remove-superadmin alice@example.com
     ../.venv/bin/python scripts/manage_users.py disable alice@example.com        # cannot sign in; signed out everywhere
     ../.venv/bin/python scripts/manage_users.py enable alice@example.com

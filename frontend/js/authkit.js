@@ -1,5 +1,5 @@
 // Small pieces shared by the sign-in, sign-up, verify, forgot-password and account pages.
-import { fill, h } from "./ui.js?v=20";
+import { fill, h } from "./ui.js?v=21";
 
 const PENDING_EMAIL_KEY = "fmi_pending_email";
 

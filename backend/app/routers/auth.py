@@ -41,6 +41,7 @@ from ..services.auth import (
     verify_password_hash,
 )
 from ..services.homes import create_home
+from ..services.members import attach_pending_invites
 from ..services.mail import send_code
 
 log = logging.getLogger("fmi.auth")
@@ -177,6 +178,7 @@ def verify(body: CodeIn, request: Request, response: Response, db: Session = Dep
     db.refresh(user)
     scope_session(db, user.id)
     create_home(db, "My home")
+    attach_pending_invites(db, user)
     log.info("account created id=%s", user.id)
 
     token, expires_at, max_age = issue_session_token(db, user, remember=True)

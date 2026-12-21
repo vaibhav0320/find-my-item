@@ -182,11 +182,18 @@ Everyone has their **own account**: places, items and photos are private to the 
 - **Sign in** (`login.html`): e-mail + password. "Keep me signed in on this device" lasts 30 days (`FMI_SESSION_DAYS`).
   Changing the password signs every other device out. Printed QR labels still work: signed out, a scan asks you to sign in and then
   opens the place in **your** account.
-- **Administrators.** An account can be an *administrator* (`is_admin`). Administrators get **Administration** in the menu: every account
+- **Sharing a home.** Every account has its own home and is its administrator. Menu -> **Sharing** (home administrators only can change
+  things there) lets you invite another account by email as an **Editor** (add, change, move, remove) or a **Viewer** (look and search
+  only). If that address already has an account the home appears for them at once; if not, the invitation waits and attaches itself when
+  they sign up. A home holds at most **4 people** (`FMI_MAX_MEMBERS_PER_HOME`, waiting invitations count) and you can send 20 invitations
+  an hour. You can promote someone to administrator, remove people, and anyone except the owner can leave. The person who created a home
+  owns it: it is always an administrator and its photos count toward *their* storage. Place codes are per home, so two homes can both
+  have a `BED`. "Download my data" only includes homes you administer.
+- **Site administrators.** An account can be a *site administrator* (`is_superadmin`). They get **Site administration** in the menu: every account
   with its storage, counts and last sign-in, plus switching an account off/on, changing its storage limit, signing it out everywhere and
   making someone else an administrator (only an administrator can grant or remove that; the server always keeps at least one active
   administrator). Administrators **cannot** see anyone's places, things or photos. The first administrator is made on the server:
-  `../.venv/bin/python scripts/manage_users.py make-admin you@example.com` (from `backend/`).
+  `../.venv/bin/python scripts/manage_users.py make-superadmin you@example.com` (from `backend/`).
 - **My account** (burger menu): storage used, counts, change password, **Download my data** (zip), sign out, **delete my account**.
 - **Limits so nobody can abuse a public server** (all adjustable, see `backend/.env.example`): photo storage per account
   (`FMI_USER_QUOTA_MB`, default 200 MB), size of one photo, maximum pictures per item, maximum items / places / homes per account,
@@ -201,7 +208,7 @@ Everyone has their **own account**: places, items and photos are private to the 
   ```bash
   ../.venv/bin/python scripts/manage_users.py list
   ../.venv/bin/python scripts/manage_users.py create mum@example.com 'a good password'   # skip the e-mail step
-  ../.venv/bin/python scripts/manage_users.py make-admin mum@example.com                   # may open Administration
+  ../.venv/bin/python scripts/manage_users.py make-superadmin mum@example.com              # may open Site administration
   ../.venv/bin/python scripts/manage_users.py disable mum@example.com                      # cannot sign in (enable undoes it)
   ../.venv/bin/python scripts/manage_users.py quota mum@example.com 500                    # 500 MB of photos
   ../.venv/bin/python scripts/manage_users.py signout mum@example.com                      # sign out everywhere

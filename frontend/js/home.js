@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=20";
-import { homeMinimap } from "./minimap.js?v=20";
-import { homeScope } from "./homes.js?v=20";
+import { api } from "./api.js?v=21";
+import { homeMinimap } from "./minimap.js?v=21";
+import { homeScope } from "./homes.js?v=21";
 import {
   button, emptyState, fill, h, icon, locationTile, mountShell, showError,
-} from "./ui.js?v=20";
+} from "./ui.js?v=21";
 
 const { main } = mountShell({ title: "Find My Item", activeTab: "home" });
 
@@ -79,7 +79,7 @@ async function load() {
           "div",
           { class: "grid rooms-grid" },
           rooms.map(locationTile),
-          h("a", { class: "tile add", href: "add.html?mode=room" }, "+ Add a room"),
+          h("a", { class: "tile add needs-edit", href: "add.html?mode=room" }, "+ Add a room"),
         ),
       ),
       h(

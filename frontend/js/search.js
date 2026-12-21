@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=20";
-import { homeMinimap } from "./minimap.js?v=20";
-import { adoptHomeFromRecord, getActiveHomeId, loadHomes } from "./homes.js?v=20";
+import { api } from "./api.js?v=21";
+import { homeMinimap } from "./minimap.js?v=21";
+import { adoptHomeFromRecord, getActiveHomeId, loadHomes } from "./homes.js?v=21";
 import {
   button, emptyState, fill, formatItemPath, h, icon, itemRow, locationTile, mountShell, params, pillGroup, plural, thumb,
-} from "./ui.js?v=20";
+} from "./ui.js?v=21";
 
 const { main } = mountShell({ title: "Search", activeTab: "search" });
 
@@ -305,6 +305,7 @@ function render() {
                 { class: "actions row-actions" },
                 button("Choose items to move", {
                   small: true,
+                  needsEdit: true,
                   iconName: "box",
                   onclick: () => {
                     selectMode = true;

@@ -72,8 +72,9 @@ mail_email = RateLimiter("mail_email", 5, 3600, "We already sent several emails 
 forgot_ip = RateLimiter("forgot_ip", 10, 3600, "Too many tries from here. Please try again in an hour.")
 password_user = RateLimiter("password_user", 5, 15 * 60, "Too many wrong passwords. Please wait 15 minutes and try again.")
 upload_user = RateLimiter("upload_user", 30, 60, "You are uploading photos very fast. Please wait a minute and try again.")
+invite_user = RateLimiter("invite_user", 20, 3600, "You have sent a lot of invitations. Please try again in an hour.")
 
-ALL = [login_ip, login_email, signup_ip, code_ip, mail_email, forgot_ip, password_user, upload_user]
+ALL = [login_ip, login_email, signup_ip, code_ip, mail_email, forgot_ip, password_user, upload_user, invite_user]
 
 
 def reset_all() -> None:
@@ -83,3 +84,7 @@ def reset_all() -> None:
 
 def configure_upload_limit(per_minute: int) -> None:
     upload_user.limit = max(1, per_minute)
+
+
+def configure_invite_limit(per_hour: int) -> None:
+    invite_user.limit = max(1, per_hour)

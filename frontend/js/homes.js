@@ -1,5 +1,5 @@
 // Which property (city flat, beach house, ...) is active on this device.
-import { api } from "./api.js?v=20";
+import { api } from "./api.js?v=21";
 
 const ACTIVE_HOME_KEY = "fmi_active_home_id";
 let homesCache = null;
@@ -24,7 +24,19 @@ export function setActiveHomeId(id) {
   } catch {
     /* private mode */
   }
+  syncReadOnly();
   window.dispatchEvent(new CustomEvent("fmi-home-changed", { detail: { homeId: n } }));
+}
+
+/** My role in the active home: "admin" | "editor" | "viewer" (admin until the list has loaded). */
+export function activeRole(homes = homesCache) {
+  const match = (homes || []).find((x) => x.id === getActiveHomeId());
+  return match ? match.role : "admin";
+}
+
+/** Viewers get `html.read-only`, which hides every control that changes something. */
+export function syncReadOnly() {
+  document.documentElement.classList.toggle("read-only", activeRole() === "viewer");
 }
 
 export function homeScope() {
@@ -42,6 +54,7 @@ export async function loadHomes({ force = false } = {}) {
       if (!rows.some((h) => h.id === active) && rows.length) {
         setActiveHomeId(rows[0].id);
       }
+      syncReadOnly();
       return rows;
     })
     .finally(() => {

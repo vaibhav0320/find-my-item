@@ -332,6 +332,14 @@ export const api = {
   homes: {
     list: () => request("/api/homes"),
     create: (body) => request("/api/homes", { method: "POST", body }),
+    members: {
+      list: (homeId) => request(`/api/homes/${homeId}/members`),
+      invite: (homeId, body) => request(`/api/homes/${homeId}/members`, { method: "POST", body }),
+      setRole: (homeId, memberId, role) =>
+        request(`/api/homes/${homeId}/members/${memberId}`, { method: "PATCH", body: { role } }),
+      remove: (homeId, memberId) => request(`/api/homes/${homeId}/members/${memberId}`, { method: "DELETE" }),
+      leave: (homeId) => request(`/api/homes/${homeId}/members/me`, { method: "DELETE" }),
+    },
   },
   locations: {
     // parent: undefined -> all, "null" -> top-level rooms, number -> children

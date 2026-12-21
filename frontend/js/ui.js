@@ -1,7 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=20";
-import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=20";
+import { api, mediaUrl } from "./api.js?v=21";
+import { activeRole, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=21";
 
 // `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
 // so user text can never be turned into markup by accident.
@@ -479,12 +479,16 @@ export function emptyState(message, ...actions) {
   return h("div", { class: "empty-state" }, h("p", {}, message), ...actions);
 }
 
+// Pages that only change things, and links into them: hidden for people who may only look.
+const WRITE_HREF = /^(add|edit|bulk-add|bulk-move|restore)\.html|^map\.html\?room=/;
+
 export const button = (
   label,
-  { href, primary = false, danger = false, small = false, iconName, onclick, type, iconOnly = false } = {},
+  { href, primary = false, danger = false, small = false, iconName, onclick, type, iconOnly = false, needsEdit = false } = {},
 ) => {
   const cls =
     "btn" +
+    (needsEdit || (href && WRITE_HREF.test(href)) ? " needs-edit" : "") +
     (primary ? " primary" : "") +
     (danger ? " danger" : "") +
     (small || iconOnly ? " small" : "") +
@@ -533,6 +537,7 @@ export function openPhotoSheet(
       ? button(removeLabel, {
           small: true,
           danger: true,
+          needsEdit: true,
           iconName: "trash",
           onclick: async () => {
             close();
@@ -580,7 +585,7 @@ export function fileButton(label, { multiple = false, onFiles, primary = false, 
     input.value = "";
     if (files.length) await onFiles(files);
   });
-  return h("span", { class: "file-button" }, btn, input);
+  return h("span", { class: "file-button needs-edit" }, btn, input);
 }
 
 // Photo chooser for forms: shows previews with a Remove button; read the result with getFiles().
@@ -617,7 +622,7 @@ const TABS = [
   { key: "home", label: "Home", href: "index.html", icon: "home" },
   { key: "search", label: "Search", href: "search.html", icon: "search" },
   { key: "items", label: "All items", href: "items.html", icon: "list" },
-  { key: "add", label: "Add", href: "add.html", icon: "plus" },
+  { key: "add", label: "Add", href: "add.html", icon: "plus", needsEdit: true },
   { key: "scan", label: "Scan", href: "scan.html", icon: "scan" },
 ];
 
@@ -659,6 +664,7 @@ function burgerMenuControl() {
   const whoSlot = h("div", { class: "burger-who muted small", hidden: true });
   const signOutSlot = h("div", {});
   const adminSlot = h("div", { hidden: true }); // only filled in for administrators
+  const sharingSlot = h("div", {}); // "Sharing" for the active home, filled in once the homes are known
 
   const closeMenu = () => {
     if (!open) return;
@@ -720,6 +726,7 @@ function burgerMenuControl() {
     { class: "burger-popup", role: "menu", hidden: true },
     whoSlot,
     menuLink("account.html", "key", "My account", isPage("account")),
+    sharingSlot,
     menuLink("models.html", "sofa", "3D models", isPage("models") || isPage("model-new") || isPage("model-view")),
     menuLink("admin.html", "settings", "Settings", isPage("admin")),
     adminSlot,
@@ -747,6 +754,14 @@ function burgerMenuControl() {
     ),
   );
 
+  const paintSharing = (homes) => {
+    const home = homes.find((x) => x.id === getActiveHomeId()) || homes[0];
+    if (!home) return;
+    fill(sharingSlot, menuLink(`home-members.html?home=${home.id}`, "users", "Sharing", isPage("home-members")));
+  };
+  loadHomes().then(paintSharing).catch(() => {});
+  window.addEventListener("fmi-home-changed", () => loadHomes().then(paintSharing).catch(() => {}));
+
   api.auth
     .status()
     .then((st) => {
@@ -757,7 +772,7 @@ function burgerMenuControl() {
           adminSlot.hidden = false;
           fill(
             adminSlot,
-            menuLink("admin-users.html", "users", "Administration", isPage("admin-users")),
+            menuLink("admin-users.html", "settings", "Site administration", isPage("admin-users")),
             menuLink("admin-models.html", "sofa", "3D models administration", isPage("admin-models")),
           );
         }
@@ -778,7 +793,10 @@ function homeSwitcherBar() {
         return;
       }
       wrap.hidden = false;
-      const pills = homes.map((home) => ({ key: String(home.id), label: home.name }));
+      const pills = homes.map((home) => ({
+        key: String(home.id),
+        label: home.name + (home.role === "viewer" ? " (view only)" : home.is_owner ? "" : " (shared)"),
+      }));
       fill(
         wrap,
         h("div", { class: "label" }, "Which home?"),
@@ -787,6 +805,25 @@ function homeSwitcherBar() {
     })
     .catch(() => {});
   return wrap;
+}
+
+// Pages that only change things: people who may only look get a short explanation instead.
+const WRITE_PAGE = /(?:^|\/)(add|edit|bulk-add|bulk-move|restore)\.html$/i;
+
+function guardViewOnly(header) {
+  const note = h(
+    "div",
+    { class: "notice view-only-note", role: "status", hidden: true },
+    "You can look at this home but not change it.",
+  );
+  header.append(note);
+  const paint = () => {
+    const viewer = activeRole() === "viewer";
+    note.hidden = !viewer;
+    document.documentElement.classList.toggle("view-only-page", viewer && WRITE_PAGE.test(location.pathname));
+  };
+  loadHomes().then(paint).catch(() => {});
+  window.addEventListener("fmi-home-changed", paint);
 }
 
 export function mountShell({ title, backHref = null, crumbs = null, activeTab = "home", hideTabs = false, homeSwitcher = true }) {
@@ -836,6 +873,8 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
       : null,
   );
 
+  if (!hideTabs && homeSwitcher) guardViewOnly(header);
+
   nav.hidden = Boolean(hideTabs);
   if (hideTabs) {
     fill(nav);
@@ -844,7 +883,7 @@ export function mountShell({ title, backHref = null, crumbs = null, activeTab = 
       ...TABS.map((t) =>
         h(
           "a",
-          { class: "tab" + (t.key === activeTab ? " active" : ""), href: t.href, "aria-current": t.key === activeTab ? "page" : null },
+          { class: "tab" + (t.key === activeTab ? " active" : "") + (t.needsEdit ? " needs-edit" : ""), href: t.href, "aria-current": t.key === activeTab ? "page" : null },
           icon(t.icon, 26),
           t.label,
         ),
