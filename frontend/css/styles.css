@@ -129,6 +129,10 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; } /* our display rules must never override the hidden attribute */
+/* People who may only look (viewers): hide every control that changes something. The server refuses writes anyway. */
+html.read-only .needs-edit { display: none !important; }
+html.view-only-page #main { display: none !important; }
+.view-only-note { margin-top: 0.6rem; }
 html { font-size: 18px; scroll-padding-top: 148px; scroll-padding-bottom: 148px; /* keep focused fields clear of the sticky header and fixed tab bar */ }
 
 /* Smooth same-origin page changes without turning this reliable multi-page app into a SPA.

@@ -91,6 +91,8 @@ class Settings(BaseSettings):
     max_items_per_user: int = 5000
     max_places_per_user: int = 1000
     max_homes_per_user: int = 5
+    max_members_per_home: int = 4  # people in one home, the owner and waiting invitations included
+    invites_per_hour: int = 20  # invitations one person may send per hour
     uploads_per_minute: int = 30  # per account
     min_free_disk_mb: int = 500  # refuse uploads when the server disk is nearly full
     max_json_kb: int = 1024  # biggest non-upload request body

@@ -7,7 +7,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import FRONTEND_DIR, settings
 from .database import init_db
-from .routers import admin, admin_models, auth, backup, floors, homes, items, links, locations, models3d, photos, search
+from .routers import admin, admin_models, auth, backup, floors, homes, items, links, locations, members, models3d, photos, search
 from .routers import settings as app_settings
 from .security import (
     BodyLimitMiddleware,
@@ -16,7 +16,7 @@ from .security import (
     cors_settings,
 )
 from .services.auth import current_user
-from .services.ratelimit import configure_upload_limit
+from .services.ratelimit import configure_invite_limit, configure_upload_limit
 
 
 @asynccontextmanager
@@ -36,6 +36,7 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
         openapi_url="/openapi.json" if settings.enable_docs else None,
     )
     configure_upload_limit(settings.uploads_per_minute)
+    configure_invite_limit(settings.invites_per_hour)
 
     # Added last = runs first. Order: headers -> host check -> CORS -> cross-site check -> body size -> app.
     # Body limit is innermost so early 413 responses still pass through CORS (two-server setup).
@@ -60,6 +61,7 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
     application.include_router(auth.router)  # sign-up / sign-in routes manage their own access
     application.include_router(app_settings.router, dependencies=protected)
     application.include_router(homes.router, dependencies=protected)
+    application.include_router(members.router, dependencies=protected)
     application.include_router(locations.router, dependencies=protected)
     application.include_router(floors.router, dependencies=protected)
     application.include_router(items.router, dependencies=protected)

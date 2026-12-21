@@ -19,7 +19,7 @@ def old_database(media: Path):
         c.execute(text("CREATE TABLE floor (id INTEGER PRIMARY KEY, owner_id INTEGER, home_id INTEGER, name TEXT, level INTEGER, stairs_x INTEGER, stairs_y INTEGER, stairs_json TEXT)"))
         c.execute(text(
             "CREATE TABLE location (id INTEGER PRIMARY KEY, owner_id INTEGER, home_id INTEGER, name TEXT, kind TEXT, parent_id INTEGER,"
-            " code TEXT, type TEXT, position TEXT, hint TEXT, photo_path TEXT, photo_bytes INTEGER DEFAULT 0, qr_token TEXT, created_at TEXT)"
+            " code TEXT, type TEXT, position TEXT, hint TEXT, photo_path TEXT, photo_bytes INTEGER DEFAULT 0, plan_unplaced BOOLEAN NOT NULL DEFAULT 0, qr_token TEXT, created_at TEXT NOT NULL DEFAULT '2026-01-01', model_id INTEGER, public_model_id INTEGER)"
         ))
         c.execute(text("CREATE UNIQUE INDEX ix_location_code ON location (code)"))
         c.execute(text("CREATE UNIQUE INDEX ix_location_qr_token ON location (qr_token)"))
@@ -56,7 +56,7 @@ def test_old_layout_is_upgraded(media_dir):
         # the same code may now exist in two homes
         c.close()
     with eng.begin() as c:
-        c.execute(text("INSERT INTO location (owner_id, home_id, name, kind, code, qr_token) VALUES (2, 2, 'Bed', 'room', 'BED', 'zz')"))
+        c.execute(text("INSERT INTO location (owner_id, home_id, name, kind, code, qr_token, photo_bytes, plan_unplaced, created_at) VALUES (2, 2, 'Bed', 'room', 'BED', 'zz', 0, 0, '2026-01-01')"))
     assert (media_dir / "h1/items/1-x.jpg").is_file()
     assert (media_dir / "h1/items/1-x.thumb.jpg").is_file()
     assert not (media_dir / "u1").exists()

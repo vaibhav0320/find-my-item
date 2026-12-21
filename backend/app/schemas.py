@@ -69,6 +69,34 @@ class HomeOut(BaseModel):
     id: int
     name: str
     created_at: datetime
+    role: str = "admin"  # my role in this home: admin | editor | viewer
+    is_owner: bool = True
+    owner_email: str | None = None
+    people: int = 1  # members plus waiting invitations
+    people_limit: int = 4
+
+
+class MemberOut(BaseModel):
+    id: int
+    email: str
+    role: str
+    pending: bool  # invited, but that address has not signed up yet
+    is_owner: bool
+    is_me: bool
+
+
+class MemberInvite(BaseModel):
+    email: str = Field(max_length=254)
+    role: Literal["editor", "viewer"] = "viewer"
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return clean_email(value)
+
+
+class MemberRoleChange(BaseModel):
+    role: Literal["admin", "editor", "viewer"]
 
 
 class HomeCreate(BaseModel):
