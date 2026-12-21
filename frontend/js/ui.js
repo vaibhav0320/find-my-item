@@ -1,7 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=21";
-import { activeRole, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=21";
+import { api, mediaUrl } from "./api.js?v=22";
+import { activeRole, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=22";
 
 // `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
 // so user text can never be turned into markup by accident.
