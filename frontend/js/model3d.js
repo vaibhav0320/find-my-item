@@ -6,7 +6,7 @@
 //   2. shows it so they can pick the front (`createViewer`),
 //   3. draws it from 16 camera angles with the map's own projection into one picture (`makeSprites`),
 //      which the map then shows instead of the plain box shape.
-import { C1, C2 } from "./isoconst.js?v=21";
+import { C1, C2 } from "./isoconst.js?v=22";
 
 let threePromise = null;
 export function loadThree() {
@@ -22,9 +22,89 @@ const FRAME_PAD = 3;
 export class ModelError extends Error {}
 
 // ---------- reading a .glb ----------
+// Plain-word checks here mirror `validate_glb` in backend/app/services/modelfiles.py (keep messages in sync).
+
+const JSON_CHUNK = 0x4e4f534a;
+const MAX_JSON_BYTES = 8 * 1024 * 1024;
+const BLOCKED_EXTENSIONS = [
+  ["KHR_draco_mesh_compression", "Draco"],
+  ["EXT_meshopt_compression", "Meshopt"],
+  ["KHR_texture_basisu", "KTX2"],
+];
+
+function modelFileError(message) {
+  return new ModelError(message);
+}
+
+/** Throws ModelError if the container is not a self-contained glTF 2.0 .glb we can use. */
+export function inspectGlb(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length < 28 || bytes[0] !== 0x67 || bytes[1] !== 0x6c || bytes[2] !== 0x54 || bytes[3] !== 0x46) {
+    throw modelFileError("That file is not a 3D model we can use. Please choose a .glb file.");
+  }
+  const view = new DataView(buffer);
+  const version = view.getUint32(4, true);
+  const total = view.getUint32(8, true);
+  if (version !== 2 || total !== bytes.length) {
+    throw modelFileError("That 3D model file looks damaged or is too old. Please export it again as .glb (glTF 2.0).");
+  }
+  const chunkLen = view.getUint32(12, true);
+  const chunkType = view.getUint32(16, true);
+  if (chunkType !== JSON_CHUNK || chunkLen > MAX_JSON_BYTES || 20 + chunkLen > bytes.length) {
+    throw modelFileError("That 3D model file looks damaged. Please export it again as .glb.");
+  }
+  let doc;
+  try {
+    doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + chunkLen)));
+  } catch {
+    throw modelFileError("That 3D model file looks damaged. Please export it again as .glb.");
+  }
+  if (!doc || typeof doc !== "object" || !String(doc.asset?.version || "").startsWith("2")) {
+    throw modelFileError("That 3D model file is not glTF version 2. Please export it again as .glb.");
+  }
+  const used = new Set([...(doc.extensionsRequired || []), ...(doc.extensionsUsed || [])]);
+  for (const [ext, label] of BLOCKED_EXTENSIONS) {
+    if (used.has(ext)) {
+      throw modelFileError(
+        `This model uses ${label} compression, which we cannot open yet. Please export it again without compression.`,
+      );
+    }
+  }
+  for (const kind of ["buffers", "images"]) {
+    for (const entry of doc[kind] || []) {
+      const uri = entry && entry.uri;
+      if (uri != null && !String(uri).startsWith("data:")) {
+        throw modelFileError(
+          "This model needs other files next to it. Please save it as one single .glb file with everything packed inside.",
+        );
+      }
+    }
+  }
+  if (!doc.meshes?.length) {
+    throw modelFileError("That file does not contain anything to show. Please choose another model.");
+  }
+}
+
+function messageFromLoaderFailure(err) {
+  const text = String(err?.message || err || "").toLowerCase();
+  if (text.includes("draco")) {
+    return "This model uses Draco compression, which we cannot open yet. Please export it again without compression.";
+  }
+  if (text.includes("meshopt")) {
+    return "This model uses Meshopt compression, which we cannot open yet. Please export it again without compression.";
+  }
+  if (text.includes("ktx2") || text.includes("basis")) {
+    return "This model uses KTX2 textures, which we cannot open yet. Please export it again without compression.";
+  }
+  if (text.includes("url") && text.includes("forbidden")) {
+    return "This model needs other files next to it. Please save it as one single .glb file with everything packed inside.";
+  }
+  return "We could not show this 3D model. Try exporting it again as one single .glb file without compression.";
+}
 
 // Parses an ArrayBuffer. Rejects with a ModelError in plain words.
 export async function loadGlb(buffer) {
+  inspectGlb(buffer);
   const THREE = await loadThree();
   const manager = new THREE.LoadingManager();
   // Nothing outside the file may be fetched: only pictures packed inside it (blob:/data:) are allowed.
@@ -39,7 +119,7 @@ export async function loadGlb(buffer) {
     return prepare(THREE, gltf.scene);
   } catch (err) {
     if (err instanceof ModelError) throw err;
-    throw new ModelError("We could not open this 3D model. Please try another .glb file.");
+    throw modelFileError(messageFromLoaderFailure(err));
   } finally {
     window.createImageBitmap = saved;
   }

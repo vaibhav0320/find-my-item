@@ -1,9 +1,9 @@
 // My account: who I am, how much space I use, change password, download my data, sign out, delete.
-import { api } from "./api.js?v=21";
-import { fmtSize } from "./authkit.js?v=21";
+import { api } from "./api.js?v=22";
+import { fmtSize } from "./authkit.js?v=22";
 import {
   button, confirmSheet, errorBox, fill, h, icon, mountShell, passwordField, showError, submitWith,
-} from "./ui.js?v=21";
+} from "./ui.js?v=22";
 
 const { main } = mountShell({ title: "My account", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 

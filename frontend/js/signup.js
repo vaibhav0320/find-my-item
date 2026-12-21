@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=21";
-import { emailField, linkRow, rememberPendingEmail, textLink } from "./authkit.js?v=21";
+import { api } from "./api.js?v=22";
+import { emailField, linkRow, rememberPendingEmail, textLink } from "./authkit.js?v=22";
 import {
   button, errorBox, fill, h, icon, mountShell, passwordField, showError, submitWith,
-} from "./ui.js?v=21";
+} from "./ui.js?v=22";
 
 const { main } = mountShell({ title: "Create an account", hideTabs: true });
 
