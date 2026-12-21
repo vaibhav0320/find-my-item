@@ -43,7 +43,7 @@ def reload_scope(session) -> None:
     rows = session.execute(
         select(HomeMember.home_id, HomeMember.role, Home.owner_id)
         .join(Home, Home.id == HomeMember.home_id)
-        .where(HomeMember.user_id == user_id)
+        .where(HomeMember.user_id == user_id, HomeMember.status == "active")  # invited people see nothing yet
         .execution_options(**{UNSCOPED: True})
     ).all()
     session.info[ROLES_KEY] = {home_id: role for home_id, role, _ in rows}

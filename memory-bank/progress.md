@@ -1,6 +1,8 @@
 # Progress
 
 ## Works
+- **Ownership transfer:** Make owner (password, quota check, charged to new owner, optional leave, email); account deletion blocked for shared owned homes unless handed over or deleted for everyone. `tests/test_transfer.py`.
+- **Invitation answers + starting home:** invited people accept or decline first (nothing visible before), `tests/test_sharing.py` (23 tests), e2e steps for accept, starting home, decline.
 - **Sharing homes:** invite by email as editor/viewer, change roles, remove, leave; viewers get a view-only UI; per-home roles enforced server-side; 4 people per home; `tests/test_sharing.py` (17), `tests/test_migrations.py` (2), e2e "sharing:" steps. Missing: ownership transfer, account-deletion rules for shared homes, scan "Which home?" chooser, site settings.
 - **Themed HTML emails:** signup/reset code and home-share invite emails are multipart (plain text kept) with a branded HTML version matching the website theme (cream/terracotta, big code panel, invite button); `backend/tests/test_mail.py`.
 - **3D model library:** upload `.glb` (private), share request -> admin approval -> public library, per-place "3D look", sprite rendering on the iso map, admin page (`admin-models.html`: review queue, library, every account's private models, activity log). Backend `routers/models3d.py`, `routers/admin_models.py`, `services/modelfiles.py`, `tests/test_models3d.py` (49 tests); e2e covers the whole flow. Details in `activeContext.md`.

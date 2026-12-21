@@ -7,7 +7,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import FRONTEND_DIR, settings
 from .database import init_db
-from .routers import admin, admin_models, auth, backup, floors, homes, items, links, locations, members, models3d, photos, search
+from .routers import admin, admin_models, auth, backup, floors, homes, invitations, items, links, locations, members, models3d, photos, search
 from .routers import settings as app_settings
 from .security import (
     BodyLimitMiddleware,
@@ -62,6 +62,8 @@ def create_app(*, serve_frontend: bool | None = None) -> FastAPI:
     application.include_router(app_settings.router, dependencies=protected)
     application.include_router(homes.router, dependencies=protected)
     application.include_router(members.router, dependencies=protected)
+    application.include_router(members.owner_router, dependencies=protected)
+    application.include_router(invitations.router, dependencies=protected)
     application.include_router(locations.router, dependencies=protected)
     application.include_router(floors.router, dependencies=protected)
     application.include_router(items.router, dependencies=protected)

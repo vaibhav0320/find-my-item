@@ -11,18 +11,28 @@ from .quota import ensure_homes_room
 DEFAULT_HOME_NAME = "My home"
 
 
-def default_home(session: Session) -> Home:
-    """The home used when none is named: the first one this person owns, else the first they belong to.
+def default_home_id(session: Session) -> int | None:
+    """The home that opens first: the one the person chose, else the first they own, else the first they belong to.
 
-    Signing up always creates one, so a missing home only happens if the person deleted every home they own.
+    A chosen home that is no longer reachable (left, removed, deleted) is simply skipped.
     """
-    user = session.info[scope.USER_KEY]
+    user_id = session.info[scope.USER_KEY]
     owners = session.info.get(scope.OWNERS_KEY, {})
-    mine = sorted(hid for hid, owner in owners.items() if owner == user)
+    chosen = session.get(User, user_id).default_home_id
+    if chosen in owners:
+        return chosen
+    mine = sorted(hid for hid, owner in owners.items() if owner == user_id)
     if mine:
-        return session.get(Home, mine[0])
-    if owners:
-        return session.get(Home, min(owners))
+        return mine[0]
+    return min(owners) if owners else None
+
+
+def default_home(session: Session) -> Home:
+    """The home used when none is named. Signing up always creates one, so a missing home only happens
+    if the person deleted every home they own and belong to no other."""
+    home_id = default_home_id(session)
+    if home_id is not None:
+        return session.get(Home, home_id)
     return create_home(session, DEFAULT_HOME_NAME)
 
 

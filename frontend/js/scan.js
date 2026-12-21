@@ -1,6 +1,6 @@
-import { api } from "./api.js?v=22";
-import { button, h, icon, mountShell, showError, fill } from "./ui.js?v=22";
-import { cameraProblem, createScanner, looksLikeCode, parsePlaceToken, restoreButton, secureButtons } from "./scanner.js?v=22";
+import { api } from "./api.js?v=24";
+import { button, h, icon, mountShell, showError, fill } from "./ui.js?v=24";
+import { cameraProblem, createScanner, looksLikeCode, parsePlaceToken, restoreButton, secureButtons } from "./scanner.js?v=24";
 
 const { main } = mountShell({ title: "Scan a place", activeTab: "scan" });
 

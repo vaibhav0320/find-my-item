@@ -11,6 +11,7 @@ from ..schemas import (
     ItemOut,
     LocationCreate,
     LocationDetail,
+    LocationMapTurn,
     LocationModelSet,
     LocationOut,
     LocationRestore,
@@ -423,6 +424,48 @@ def update_location(
         raise HTTPException(422, "A place must have a name.")
     for field, value in changes.items():
         setattr(loc, field, value)
+    session.add(loc)
+    session.commit()
+    session.refresh(loc)
+    return location_detail(session, loc)
+
+
+@router.post("/{location_id}/turn-on-map", response_model=LocationDetail)
+def turn_on_map(location_id: int, body: LocationMapTurn, session: Session = Depends(get_session)):
+    """Turn one item inside a room by 90° so its 3D look faces the right way on the home map."""
+    loc = _get_or_404(session, location_id)
+    if loc.kind != "container" or loc.parent_id is None:
+        raise HTTPException(422, "Only shelves and furniture inside a room can be turned on the map.")
+    parent = session.get(Location, loc.parent_id)
+    if parent is None or parent.kind != "room":
+        raise HTTPException(422, "Only shelves and furniture inside a room can be turned on the map.")
+    if loc.plan_unplaced:
+        raise HTTPException(422, "This is hidden from the map. Open Edit map, show it on the map, then turn it.")
+
+    delta = 90 if body.direction == "right" else -90
+    cur_rot = loc.plan_rot if loc.plan_rot in (0, 90, 180, 270) else 0
+    loc.plan_rot = (cur_rot + delta) % 360
+
+    has_box = (
+        loc.plan_x is not None
+        and loc.plan_y is not None
+        and loc.plan_w is not None
+        and loc.plan_h is not None
+        and loc.plan_w >= 1
+        and loc.plan_h >= 1
+    )
+    if has_box:
+        rw = parent.plan_w if parent.plan_w is not None else 8
+        rh = parent.plan_h if parent.plan_h is not None else 6
+        cw, ch = loc.plan_w, loc.plan_h
+        can_swap = cw != ch and ch <= rw and cw <= rh
+        nw = ch if can_swap else cw
+        nh = cw if can_swap else ch
+        loc.plan_x = max(0, min(loc.plan_x, rw - nw))
+        loc.plan_y = max(0, min(loc.plan_y, rh - nh))
+        loc.plan_w = nw
+        loc.plan_h = nh
+
     session.add(loc)
     session.commit()
     session.refresh(loc)

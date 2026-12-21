@@ -10,6 +10,7 @@
     ../.venv/bin/python scripts/manage_users.py quota alice@example.com 500      # 500 MB of photos
     ../.venv/bin/python scripts/manage_users.py quota alice@example.com default  # back to FMI_USER_QUOTA_MB
     ../.venv/bin/python scripts/manage_users.py delete alice@example.com         # account + all data + photos
+    ../.venv/bin/python scripts/manage_users.py delete alice@example.com --delete-shared   # also homes other people use
     ../.venv/bin/python scripts/manage_users.py signout alice@example.com        # sign out every device
 
 It uses the same database as the server (FMI_DATABASE_URL / backend/.env). Stop nothing: SQLite handles it.
@@ -29,6 +30,7 @@ from app.models import Home, Item, Location, Photo, User  # noqa: E402
 from app.scope import scope_session  # noqa: E402
 from app.services.auth import delete_user_data, hash_password, validate_new_password  # noqa: E402
 from app.services.homes import create_home  # noqa: E402
+from app.services.members import owned_shared_homes  # noqa: E402
 
 MB = 1024 * 1024
 
@@ -131,8 +133,15 @@ def main(argv: list[str]) -> None:
             session.add(user)
             session.commit()
             print(f"{user.email}: signed out everywhere.")
-        elif cmd == "delete" and len(argv) == 2:
+        elif cmd == "delete" and len(argv) in (2, 3) and argv[2:] in ([], ["--delete-shared"]):
             user = _find(session, argv[1])
+            shared = owned_shared_homes(session, user.id)
+            if shared and "--delete-shared" not in argv:
+                names = ", ".join(f"'{h.name}'" for h in shared)
+                sys.exit(
+                    f"{user.email} owns homes that other people use: {names}. They must hand them over first "
+                    "(Sharing page), or run this command again with --delete-shared to delete them for everyone."
+                )
             answer = input(f"Delete {user.email} and ALL their places, items and photos? Type the email to confirm: ")
             if answer.strip().lower() != user.email:
                 sys.exit("Not confirmed. Nothing was deleted.")

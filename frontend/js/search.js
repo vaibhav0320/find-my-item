@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=22";
-import { homeMinimap } from "./minimap.js?v=22";
-import { adoptHomeFromRecord, getActiveHomeId, loadHomes } from "./homes.js?v=22";
+import { api } from "./api.js?v=24";
+import { homeMinimap } from "./minimap.js?v=24";
+import { adoptHomeFromRecord, getActiveHomeId, loadHomes } from "./homes.js?v=24";
 import {
   button, emptyState, fill, formatItemPath, h, icon, itemRow, locationTile, mountShell, params, pillGroup, plural, thumb,
-} from "./ui.js?v=22";
+} from "./ui.js?v=24";
 
 const { main } = mountShell({ title: "Search", activeTab: "search" });
 

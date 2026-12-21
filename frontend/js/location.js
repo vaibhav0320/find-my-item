@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=22";
-import { adoptHomeFromRecord, homeScope } from "./homes.js?v=22";
-import { homeMinimap } from "./minimap.js?v=22";
+import { api } from "./api.js?v=24";
+import { adoptHomeFromRecord, homeScope } from "./homes.js?v=24";
+import { homeMinimap } from "./minimap.js?v=24";
 import {
   button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
-  mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=22";
+  MAP_FACING, mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=24";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });
@@ -105,8 +105,11 @@ function childSections(loc, children) {
 
 function render(loc, children, items, parentHref, allLocations, floors) {
   const isRoom = loc.kind === "room";
+  const parent = loc.parent_id ? allLocations.find((l) => l.id === loc.parent_id) : null;
+  const inRoom = loc.kind === "container" && parent?.kind === "room";
   const addChildLabel = isRoom ? "Add a shelf, cabinet or furniture here" : "Add a shelf, drawer or box here";
   const err = errorBox();
+  const mapRot = [0, 90, 180, 270].includes(loc.plan_rot) ? loc.plan_rot : 0;
   let pinnedItem = null;
   const itemsListEl = h("div", { class: "list" });
 
@@ -153,9 +156,29 @@ function render(loc, children, items, parentHref, allLocations, floors) {
       button("Add an item here", { href: `add.html?mode=item&location_id=${loc.id}`, primary: true, iconName: "plus" }),
       button(addChildLabel, { href: `add.html?mode=cabinet&parent_id=${loc.id}`, iconName: "box" }),
       isRoom ? button("Arrange room map", { href: `map.html?room=${loc.id}`, iconName: "map" }) : null,
+      inRoom
+        ? button("Turn on map", {
+            iconName: "rotateRight",
+            onclick: async () => {
+              try {
+                await api.locations.turnOnMap(loc.id, "right");
+                load();
+              } catch (ex) {
+                err.show(ex.message);
+              }
+            },
+          })
+        : null,
       button("Print this label", { href: `labels.html?id=${loc.id}`, iconName: "qr" }),
       button("Change name or details", { href: `edit.html?place=${loc.id}`, iconName: "edit" }),
     ),
+    inRoom
+      ? h(
+          "p",
+          { class: "muted small" },
+          `On the home map this faces ${MAP_FACING[mapRot] || "south"}. Use Turn on map or Change name or details → Turn on the map for left/right.`,
+        )
+      : null,
     ...childSections(loc, children),
     h("h2", { class: "section-title" }, "Items kept here", h("span", { class: "count" }, `(${items.length})`)),
     items.length

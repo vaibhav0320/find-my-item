@@ -1,12 +1,12 @@
 // Change the details of an existing item (?item=ID) or place (?place=ID).
 // Photos are changed on the item / place page itself; label codes and positions never change.
-import { api } from "./api.js?v=22";
+import { api } from "./api.js?v=24";
 import {
-  CABINET_TYPES, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
+  CABINET_TYPES, MAP_FACING, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
   showError, stepper, submitWith, thumb,
-} from "./ui.js?v=22";
-import { placePicker } from "./placepicker.js?v=22";
-import { modelThumb, openModelPicker } from "./modelpicker.js?v=22";
+} from "./ui.js?v=24";
+import { placePicker } from "./placepicker.js?v=24";
+import { modelThumb, openModelPicker } from "./modelpicker.js?v=24";
 
 const itemId = Number(params.get("item")) || null;
 const placeId = Number(params.get("place")) || null;
@@ -81,6 +81,8 @@ async function editItem() {
 // ---------- place ----------
 async function editPlace() {
   const loc = await api.locations.get(placeId);
+  const parent = loc.parent_id ? await api.locations.get(loc.parent_id) : null;
+  const inRoom = loc.kind === "container" && parent?.kind === "room";
   const back = `location.html?id=${loc.id}`;
   mountShell({ title: "Change place", backHref: back, crumbs: loc.path, activeTab: "home" });
 
@@ -92,8 +94,26 @@ async function editPlace() {
   const hint = h("input", { type: "text", value: loc.hint || "", maxlength: "200", placeholder: "For example: Above the bed, use the step-stool (optional)" });
   const err = errorBox();
 
+  const mapRot = [0, 90, 180, 270].includes(loc.plan_rot) ? loc.plan_rot : 0;
+  const facingNote = h("span", { class: "muted small" }, `On the map: ${MAP_FACING[mapRot] || "South"}`);
+
   // How the place looks on the 3D map: a plain box, or one of the 3D models.
   const lookCard = h("div", { class: "card model-look" });
+  const turnOnMap = async (direction) => {
+    err.hidden = true;
+    try {
+      const updated = await api.locations.turnOnMap(loc.id, direction);
+      loc.plan_rot = updated.plan_rot;
+      loc.plan_x = updated.plan_x;
+      loc.plan_y = updated.plan_y;
+      loc.plan_w = updated.plan_w;
+      loc.plan_h = updated.plan_h;
+      facingNote.textContent = `On the map: ${MAP_FACING[loc.plan_rot] || "South"}`;
+    } catch (ex) {
+      err.show(ex.message);
+    }
+  };
+
   const paintLook = () =>
     fill(
       lookCard,
@@ -107,6 +127,22 @@ async function editPlace() {
         iconName: "sofa",
         onclick: () => openModelPicker(loc, (updated) => { loc.model = updated.model; paintLook(); }),
       }),
+      inRoom
+        ? h(
+            "div",
+            { class: "field" },
+            h("div", { class: "label" }, "Turn on the map"),
+            h("p", { class: "muted small" }, "Point it the right way in the room. This updates the 3D home map straight away."),
+            facingNote,
+            h(
+              "div",
+              { class: "row-actions" },
+              button("Turn left", { iconName: "rotateLeft", onclick: () => turnOnMap("left") }),
+              button("Turn right", { iconName: "rotateRight", onclick: () => turnOnMap("right") }),
+              button("Move on map", { href: `map.html?room=${parent.id}`, iconName: "map", small: true }),
+            ),
+          )
+        : null,
     );
   paintLook();
 

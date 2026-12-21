@@ -2,8 +2,8 @@
 //   model-view.html?place=<id>                   (the model a place uses)
 //   model-view.html?kind=private|public&id=<id>  (my models / the library)
 //   model-view.html?kind=admin-private|admin-public&id=<id>  (administrators)
-import { api, fetchBinary } from "./api.js?v=22";
-import { button, fill, h, mountShell, params, showError } from "./ui.js?v=22";
+import { api, fetchBinary } from "./api.js?v=24";
+import { button, fill, h, mountShell, params, showError } from "./ui.js?v=24";
 
 const SAFE_BACK = /^[a-z0-9-]+\.html(\?[A-Za-z0-9=&%._-]*)?$/i;
 const FILE_PATHS = {
@@ -50,7 +50,7 @@ async function start() {
         h("div", { class: "loading-state", role: "status" }, h("span", { class: "loading-spinner", "aria-hidden": "true" }), h("span", {}, "Opening the model…")),
       ),
     );
-    const [engine, buffer] = await Promise.all([import("./model3d.js?v=22"), fetchBinary(path)]);
+    const [engine, buffer] = await Promise.all([import("./model3d.js?v=24"), fetchBinary(path)]);
     const model = await engine.loadGlb(buffer);
     fill(
       main,

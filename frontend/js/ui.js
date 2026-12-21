@@ -1,7 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=22";
-import { activeRole, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=22";
+import { api, mediaUrl } from "./api.js?v=24";
+import { activeRole, chooseDefaultHome, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=24";
 
 // `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
 // so user text can never be turned into markup by accident.
@@ -43,6 +43,9 @@ export function fill(parent, ...children) {
 
 export const params = new URLSearchParams(location.search);
 export const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+/** Which way a room item faces on the floor-plan grid (0 = south / toward the door wall in most rooms). */
+export const MAP_FACING = { 0: "↓ South", 90: "← West", 180: "↑ North", 270: "→ East" };
 
 // Kinds of cabinet / interior furniture offered on the add, edit, and map screens.
 export const CABINET_TYPES = [
@@ -664,6 +667,7 @@ function burgerMenuControl() {
   const whoSlot = h("div", { class: "burger-who muted small", hidden: true });
   const signOutSlot = h("div", {});
   const adminSlot = h("div", { hidden: true }); // only filled in for administrators
+  const invitesSlot = h("div", {}); // "Invitations (n)" while some wait for an answer
   const sharingSlot = h("div", {}); // "Sharing" for the active home, filled in once the homes are known
 
   const closeMenu = () => {
@@ -727,6 +731,7 @@ function burgerMenuControl() {
     whoSlot,
     menuLink("account.html", "key", "My account", isPage("account")),
     sharingSlot,
+    invitesSlot,
     menuLink("models.html", "sofa", "3D models", isPage("models") || isPage("model-new") || isPage("model-view")),
     menuLink("admin.html", "settings", "Settings", isPage("admin")),
     adminSlot,
@@ -760,6 +765,12 @@ function burgerMenuControl() {
     fill(sharingSlot, menuLink(`home-members.html?home=${home.id}`, "users", "Sharing", isPage("home-members")));
   };
   loadHomes().then(paintSharing).catch(() => {});
+  api.invitations
+    .list()
+    .then((list) => {
+      if (list.length) fill(invitesSlot, menuLink("index.html#invitations", "users", `Invitations (${list.length})`, false));
+    })
+    .catch(() => {});
   window.addEventListener("fmi-home-changed", () => loadHomes().then(paintSharing).catch(() => {}));
 
   api.auth
@@ -786,24 +797,43 @@ function burgerMenuControl() {
 
 function homeSwitcherBar() {
   const wrap = h("div", { class: "home-switcher field", hidden: true });
-  loadHomes()
-    .then((homes) => {
-      if (homes.length <= 1) {
-        wrap.hidden = true;
-        return;
-      }
-      wrap.hidden = false;
-      const pills = homes.map((home) => ({
-        key: String(home.id),
-        label: home.name + (home.role === "viewer" ? " (view only)" : home.is_owner ? "" : " (shared)"),
-      }));
-      fill(
-        wrap,
-        h("div", { class: "label" }, "Which home?"),
-        pillGroup(pills, String(getActiveHomeId()), (key) => setActiveHomeId(Number(key))),
-      );
-    })
-    .catch(() => {});
+  const paint = () =>
+    loadHomes()
+      .then((homes) => {
+        if (homes.length <= 1) {
+          wrap.hidden = true;
+          return;
+        }
+        wrap.hidden = false;
+        const pills = homes.map((home) => ({
+          key: String(home.id),
+          label:
+            home.name +
+            (home.role === "viewer" ? " (view only)" : home.is_owner ? "" : " (shared)") +
+            (home.is_default ? " \u2605" : ""),
+        }));
+        const active = homes.find((x) => x.id === getActiveHomeId());
+        const startingHome =
+          active && !active.is_default
+            ? button("Make this my starting home", {
+                small: true,
+                iconName: "pin",
+                onclick: async () => {
+                  await chooseDefaultHome(active.id);
+                  paint();
+                },
+              })
+            : h("p", { class: "muted small" }, "\u2605 is the home that opens first.");
+        fill(
+          wrap,
+          h("div", { class: "label" }, "Which home?"),
+          pillGroup(pills, String(getActiveHomeId()), (key) => setActiveHomeId(Number(key))),
+          startingHome,
+        );
+      })
+      .catch(() => {});
+  paint();
+  window.addEventListener("fmi-home-changed", paint);
   return wrap;
 }
 

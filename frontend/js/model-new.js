@@ -1,7 +1,7 @@
 // Add a 3D model: choose a .glb -> see it -> say which side is the front -> name it -> save.
 // The browser makes the map pictures; the server only stores the files.
-import { api, modelForm } from "./api.js?v=22";
-import { button, errorBox, fill, h, icon, mountShell, params, showError } from "./ui.js?v=22";
+import { api, modelForm } from "./api.js?v=24";
+import { button, errorBox, fill, h, icon, mountShell, params, showError } from "./ui.js?v=24";
 
 const toLibrary = params.get("library") === "1"; // administrators adding straight to the public library
 const SAFE_NEXT = /^[a-z0-9-]+\.html(\?[A-Za-z0-9=&%._-]*)?$/i;
@@ -62,7 +62,7 @@ async function openFile(file) {
   if (file.size > MAX_MB * 1024 * 1024) return err.show(`That file is too big. Please choose one under ${MAX_MB} MB.`);
   fill(main, h("div", { class: "loading-state", role: "status" }, h("span", { class: "loading-spinner", "aria-hidden": "true" }), h("span", {}, "Opening your model…")));
   try {
-    const engine = await import("./model3d.js?v=22");
+    const engine = await import("./model3d.js?v=24");
     glbBuffer = await file.arrayBuffer();
     model = await engine.loadGlb(glbBuffer);
     await previewStep(engine, cleanName(file.name));

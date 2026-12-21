@@ -23,6 +23,7 @@ class User(SQLModel, table=True):
     quota_mb: int | None = None  # per-user override of FMI_USER_QUOTA_MB (set with scripts/manage_users.py)
     is_superadmin: bool = False  # site administrator: /api/admin/* (accounts, quotas, caps), never anyone's content
     disabled: bool = False  # cannot sign in and existing sessions stop working
+    default_home_id: int | None = None  # the home that opens first (no foreign key: it may be left or deleted later)
     created_at: datetime = Field(default_factory=_now)
     last_login: datetime | None = None
 
@@ -67,13 +68,18 @@ ROLES = ("admin", "editor", "viewer")
 
 
 class HomeMember(SQLModel, table=True):
-    """Who may use a home, and how. `user_id` is empty while an invitation waits for that address to sign up."""
+    """Who may use a home, and how.
+
+    `status` is "invited" until the person accepts (an invited person sees nothing of the home) and then
+    "active". `user_id` is empty while an invitation waits for that address to sign up.
+    """
 
     id: int | None = Field(default=None, primary_key=True)
     home_id: int = Field(foreign_key="home.id", index=True)
     user_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     email: str = Field(index=True)  # lower-case
     role: str = "viewer"  # "admin" | "editor" | "viewer"
+    status: str = "active"  # "invited" (not answered yet) | "active"
     invited_by: int | None = Field(default=None, foreign_key="user.id")
     created_at: datetime = Field(default_factory=_now)
 

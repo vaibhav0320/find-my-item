@@ -44,9 +44,18 @@ def ensure_user_columns(bind) -> None:
         for name, ddl in (
             ("is_superadmin", "BOOLEAN NOT NULL DEFAULT 0"),
             ("disabled", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("default_home_id", "INTEGER"),
         ):
             if name not in have:
                 conn.exec_driver_sql(f'ALTER TABLE "user" ADD COLUMN {name} {ddl}')
+
+
+def ensure_member_columns(bind) -> None:
+    """`homemember`: invitations have a status; every row that already exists is an active member."""
+    have = _columns(bind, "homemember")
+    if have and "status" not in have:
+        with bind.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE homemember ADD COLUMN status VARCHAR NOT NULL DEFAULT 'active'")
 
 
 def ensure_location_model_columns(bind) -> None:
@@ -188,6 +197,7 @@ def _move_media_to_home_folders(bind) -> None:
 def upgrade(bind) -> None:
     """Bring an older database up to the current layout. Does nothing on a fresh or current one."""
     ensure_user_columns(bind)
+    ensure_member_columns(bind)
     ensure_location_model_columns(bind)
     _ensure_photo_home_column(bind)
     if "location" not in inspect(bind).get_table_names():
