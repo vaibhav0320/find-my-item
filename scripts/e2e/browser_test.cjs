@@ -1317,7 +1317,10 @@ const totalTimer = setTimeout(() => {
   const modelCardClick = (name, text) =>
     page.evaluate((n, t) => {
       const card = [...document.querySelectorAll(".model-card")].find((c) => c.innerText.includes(n));
-      const btn = [...card.querySelectorAll("button, a")].find((b) => b.textContent.trim().includes(t));
+      const btn = [...card.querySelectorAll("button, a")].find((b) => {
+        const label = b.getAttribute("aria-label") || b.getAttribute("title") || "";
+        return b.textContent.trim().includes(t) || label === t || label.includes(t);
+      });
       if (!btn) return false;
       btn.click();
       return true;

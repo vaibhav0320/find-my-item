@@ -1,7 +1,7 @@
 // "3D models": my own models (private) and the library everybody can use. Add, rename, share, delete.
-import { api } from "./api.js?v=24";
-import { button, confirmSheet, emptyState, errorBox, fill, h, icon, mountShell, pillGroup, plural, showError } from "./ui.js?v=24";
-import { askText, fmtMb, modelThumb, shareChip } from "./modelpicker.js?v=24";
+import { api } from "./api.js?v=25";
+import { button, confirmSheet, emptyState, errorBox, fill, h, mountShell, pillGroup, plural, showError } from "./ui.js?v=25";
+import { askText, fmtMb, modelThumb, shareChip } from "./modelpicker.js?v=25";
 
 const { main } = mountShell({ title: "3D models", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 
@@ -9,6 +9,9 @@ let tab = "mine";
 let isAdmin = false;
 const err = errorBox();
 const viewHref = (kind, m) => `model-view.html?kind=${kind}&id=${m.id}&name=${encodeURIComponent(m.name)}`;
+
+// Small square icon control; `title` shows the name on hover (desktop).
+const modelAction = (label, opts) => button(label, { small: true, iconOnly: true, ...opts });
 
 async function run(work) {
   err.hidden = true;
@@ -44,7 +47,7 @@ function helpCard() {
 }
 
 function renameAction(m) {
-  return button("Rename", {
+  return modelAction("Rename", {
     iconName: "edit",
     onclick: async () => {
       const name = await askText({ title: "Rename this model", label: "Name", value: m.name });
@@ -56,9 +59,10 @@ function renameAction(m) {
 function shareAction(m) {
   if (m.share_status === "public") return null;
   if (m.share_status === "pending") {
-    return button("Withdraw sharing request", { iconName: "close", onclick: () => run(() => api.models.withdraw(m.id)) });
+    return modelAction("Withdraw sharing request", { iconName: "close", onclick: () => run(() => api.models.withdraw(m.id)) });
   }
-  return button(m.share_status === "rejected" ? "Ask again to share" : "Share with everyone", {
+  const label = m.share_status === "rejected" ? "Ask again to share" : "Share with everyone";
+  return modelAction(label, {
     iconName: "users",
     onclick: async () => {
       const ok = await confirmSheet(
@@ -71,7 +75,7 @@ function shareAction(m) {
 }
 
 function deleteAction(m) {
-  return button("Delete", {
+  return modelAction("Delete", {
     iconName: "trash",
     danger: true,
     onclick: async () => {
@@ -82,14 +86,20 @@ function deleteAction(m) {
   });
 }
 
+function modelActions(...els) {
+  const visible = els.filter(Boolean);
+  if (!visible.length) return null;
+  return h("div", { class: "model-card-actions", role: "toolbar", "aria-label": "Actions for this model" }, visible);
+}
+
 function myCard(m) {
   return h(
     "section",
-    { class: "card model-card", "data-model": String(m.id) },
+    { class: "card model-card model-card-compact", "data-model": String(m.id) },
     h(
       "div",
       { class: "model-card-head" },
-      modelThumb(m, 96),
+      modelThumb(m, 72),
       h(
         "div",
         { class: "model-card-text" },
@@ -98,27 +108,32 @@ function myCard(m) {
         shareChip(m.share_status),
         m.share_status === "rejected" && m.reject_reason ? h("p", { class: "muted small" }, `Reason: ${m.reject_reason}`) : null,
       ),
+      modelActions(
+        modelAction("See in 3D", { href: viewHref("private", m), iconName: "eye" }),
+        renameAction(m),
+        shareAction(m),
+        deleteAction(m),
+      ),
     ),
-    h("div", { class: "actions stack" }, button("See in 3D", { href: viewHref("private", m), iconName: "eye" }), renameAction(m), shareAction(m), deleteAction(m)),
   );
 }
 
 function libraryCard(m) {
   return h(
     "section",
-    { class: "card model-card", "data-model": String(m.id) },
+    { class: "card model-card model-card-compact", "data-model": String(m.id) },
     h(
       "div",
       { class: "model-card-head" },
-      modelThumb(m, 96),
+      modelThumb(m, 72),
       h(
         "div",
         { class: "model-card-text" },
         h("h2", {}, m.name),
         h("p", { class: "muted small" }, [m.category, m.used_by ? `used in ${plural(m.used_by, "place")}` : null].filter(Boolean).join(" · ") || "From the library"),
       ),
+      modelActions(modelAction("See in 3D", { href: viewHref("public", m), iconName: "eye" })),
     ),
-    h("div", { class: "actions stack" }, button("See in 3D", { href: viewHref("public", m), iconName: "eye" })),
   );
 }
 

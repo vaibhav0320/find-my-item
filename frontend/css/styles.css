@@ -1797,6 +1797,23 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   .model-card-text { min-width: 0; flex: 1; }
   .model-card-text h2 { margin: 0 0 0.2rem; overflow-wrap: anywhere; }
   .model-card-text p { margin: 0.15rem 0; }
+  .model-card-compact { padding: 0.65rem 0.75rem; }
+  .model-card-compact .model-card-head { gap: 0.65rem; }
+  .model-card-compact .model-card-text h2 { font-size: 1.1rem; line-height: 1.25; }
+  .model-card-actions {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    align-items: center;
+    align-self: center;
+    flex-shrink: 0;
+  }
+  .model-card-actions .btn-icon.small {
+    width: 2.75rem;
+    min-width: 2.75rem;
+    height: 2.75rem;
+  }
   .model-section { margin: 1.5rem 0; }
   .model-owner h3 { margin: 1rem 0 0.4rem; overflow-wrap: anywhere; }
   .model-log { padding-left: 1.2rem; font-size: 1rem; }
