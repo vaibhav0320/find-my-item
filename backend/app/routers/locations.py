@@ -23,6 +23,10 @@ from ..schemas import (
 from ..services.floors import (
     GRID_H, GRID_W, MIN_ROOM, default_floor, effective_door_len, rects_overlap,
 )
+from ..services.shapes import (
+    any_door_spot, compatible, cuts_error, door_fits, load_list, rect_cells, room_cells, visible_cells,
+    wall_crosses, wall_run_length, walls_error,
+)
 from ..services.homes import default_home, get_home_or_404, resolve_home_id, root_home_id
 from ..services.codes import next_child_code, parse_code, room_code
 from ..services.photos import delete_files, file_response, store_photo
@@ -39,6 +43,32 @@ def _get_or_404(session: Session, location_id: int) -> Location:
     if loc is None:
         raise HTTPException(404, "We could not find that place.")
     return loc
+
+
+def _item_fits(room: dict, floor: set, x: int, y: int, w: int, h: int) -> bool:
+    """An item (room-relative) must stand on the room's own floor and not have a partition through it."""
+    if not rect_cells(room["plan_x"] + x, room["plan_y"] + y, w, h) <= floor:
+        return False
+    return not wall_crosses(load_list(room["walls_json"]), x, y, w, h)
+
+
+def _room_floor(session: Session, room: Location) -> set | None:
+    """The floor squares a placed room really has (minus cuts and the rooms inside it); None if auto-placed."""
+    if room.plan_unplaced or None in (room.plan_x, room.plan_y, room.plan_w, room.plan_h):
+        return None
+    hid = root_home_id(session, room.id)
+    default_id = default_floor(session, hid).id
+    rooms = session.exec(
+        select(Location).where(col(Location.parent_id).is_(None), Location.home_id == hid)
+    ).all()
+    cells = {
+        r.id: room_cells(r.plan_w, r.plan_h, load_list(r.cuts_json), r.plan_x, r.plan_y)
+        for r in rooms
+        if not r.plan_unplaced
+        and None not in (r.plan_x, r.plan_y, r.plan_w, r.plan_h)
+        and (r.floor_id or default_id) == (room.floor_id or default_id)
+    }
+    return visible_cells(cells).get(room.id)
 
 
 @router.get("", response_model=list[LocationOut])
@@ -96,10 +126,15 @@ def save_map_layout(
             floor_id=r.floor_id, plan_unplaced=bool(r.plan_unplaced),
             plan_x=r.plan_x, plan_y=r.plan_y, plan_w=r.plan_w, plan_h=r.plan_h,
             door_side=r.door_side, door_offset=r.door_offset,
-            doors_json=r.doors_json,
+            doors_json=r.doors_json, cuts_json=r.cuts_json, walls_json=r.walls_json,
         )
         for r in rooms
     }
+    # what a room loses when it is taken off the map or handed back to automatic placement
+    no_shape = dict(
+        plan_x=None, plan_y=None, plan_w=None, plan_h=None,
+        door_side=None, door_offset=None, doors_json=None, cuts_json=None, walls_json=None,
+    )
     for entry in body.positions:
         if session.get(Location, entry.id) is None:
             raise HTTPException(404, "We could not find that place.")
@@ -108,17 +143,11 @@ def save_map_layout(
         if entry.floor_id is not None and entry.floor_id not in floor_ids:
             raise HTTPException(422, "That floor does not exist.")
         if entry.unplaced:
-            state[entry.id] = dict(
-                floor_id=None, plan_unplaced=True, plan_x=None, plan_y=None, plan_w=None, plan_h=None,
-                door_side=None, door_offset=None, doors_json=None,
-            )
+            state[entry.id] = dict(floor_id=None, plan_unplaced=True, **no_shape)
             continue
         box = (entry.x, entry.y, entry.w, entry.h)
         if all(v is None for v in box):
-            state[entry.id] = dict(
-                floor_id=entry.floor_id, plan_unplaced=False, plan_x=None, plan_y=None, plan_w=None, plan_h=None,
-                door_side=None, door_offset=None, doors_json=None,
-            )
+            state[entry.id] = dict(floor_id=entry.floor_id, plan_unplaced=False, **no_shape)
             continue
         if any(v is None for v in box):
             raise HTTPException(422, "A room needs x, y, w and h together (or none of them).")
@@ -128,32 +157,55 @@ def save_map_layout(
         if x < 0 or y < 0 or x + w > GRID_W or y + h > GRID_H:
             raise HTTPException(422, "That room does not fit on the floor plan.")
 
+        # cut-out pieces and partition walls: what was sent, else what is saved (dropped if it no longer fits)
+        saved = state[entry.id]
+        if entry.cuts is not None:
+            cuts = [c.model_dump() for c in entry.cuts]
+            if (problem := cuts_error(w, h, cuts)) is not None:
+                raise HTTPException(422, problem)
+        else:
+            cuts = load_list(saved["cuts_json"])
+            cuts = [] if cuts_error(w, h, cuts) else cuts
+        if entry.walls is not None:
+            walls = [wall.model_dump(exclude_none=True) for wall in entry.walls]
+            if (problem := walls_error(w, h, walls)) is not None:
+                raise HTTPException(422, problem)
+        else:
+            walls = load_list(saved["walls_json"])
+            walls = [] if walls_error(w, h, walls) else walls
+        cells = room_cells(w, h, cuts)
+
         if entry.doors is not None:
             if len(entry.doors) == 0:
                 raise HTTPException(422, "A room needs at least one door.")
-            raw_doors = [(d.side, d.offset, d.width) for d in entry.doors]
+            raw_doors = [(d.side, d.offset, d.width, d.inset) for d in entry.doors]
         else:
             side = entry.door_side or "S"
             length = w if side in ("N", "S") else h
             dlen = effective_door_len(length)
             offset = entry.door_offset if entry.door_offset is not None else (length - dlen) // 2
-            raw_doors = [(side, offset, None)]
+            raw_doors = [(side, offset, None, 0)]
+            if entry.door_side is None and entry.door_offset is None and not door_fits(cells, w, h, side, 0, offset, dlen):
+                spot_side, spot_inset, spot_offset, _ = any_door_spot(cells, w, h, dlen)
+                raw_doors = [(spot_side, spot_offset, None, spot_inset)]
 
-        wall_spans: dict[str, list[tuple[int, int]]] = {}
+        wall_spans: dict[tuple[str, int], list[tuple[int, int]]] = {}
         normalized_doors: list[dict] = []
-        for d_side, d_offset, d_width in raw_doors:
-            length = w if d_side in ("N", "S") else h
-            dlen = min(d_width, max(1, length)) if d_width is not None else effective_door_len(length)
-            if d_offset < 0 or d_offset > length - dlen:
+        for d_side, d_offset, d_width, d_inset in raw_doors:
+            run = wall_run_length(cells, w, h, d_side, d_inset, d_offset)  # short on cut-out rooms
+            dlen = min(d_width, max(1, run)) if d_width is not None else effective_door_len(run)
+            if not run or not door_fits(cells, w, h, d_side, d_inset, d_offset, dlen):
                 raise HTTPException(422, "The door does not fit on that wall.")
             span = (d_offset, d_offset + dlen)
-            spans_here = wall_spans.setdefault(d_side, [])
+            spans_here = wall_spans.setdefault((d_side, d_inset), [])
             if any(span[0] < other[1] and other[0] < span[1] for other in spans_here):
                 raise HTTPException(422, "Two doors overlap on the same wall.")
             spans_here.append(span)
             door_obj: dict = {"side": d_side, "offset": d_offset}
             if d_width is not None:
                 door_obj["width"] = dlen
+            if d_inset:
+                door_obj["inset"] = d_inset
             normalized_doors.append(door_obj)
 
         state[entry.id] = dict(
@@ -161,17 +213,26 @@ def save_map_layout(
             door_side=normalized_doors[0]["side"],
             door_offset=normalized_doors[0]["offset"],
             doors_json=json.dumps(normalized_doors),
+            cuts_json=json.dumps(cuts) if cuts else None,
+            walls_json=json.dumps(walls) if walls else None,
         )
 
-    placed: dict[int, list[tuple[int, int, int, int]]] = {}
+    # rooms on one floor may not share squares, unless one lies completely inside the other
+    placed: dict[int, dict[int, set]] = {}
     for room_id, s in state.items():
         if s["plan_unplaced"] or s["plan_x"] is None:
             continue
-        rect = (s["plan_x"], s["plan_y"], s["plan_w"], s["plan_h"])
-        on_floor = placed.setdefault(s["floor_id"] or default_id, [])
-        if any(rects_overlap(rect, other) for other in on_floor):
+        cells = room_cells(s["plan_w"], s["plan_h"], load_list(s["cuts_json"]), s["plan_x"], s["plan_y"])
+        on_floor = placed.setdefault(s["floor_id"] or default_id, {})
+        if any(not compatible(cells, other) for other in on_floor.values()):
             raise HTTPException(422, "Two rooms overlap on the same floor.")
-        on_floor.append(rect)
+        on_floor[room_id] = cells
+
+    floor_space: dict[int, set] = {}
+    for on_floor in placed.values():
+        floor_space.update(visible_cells(on_floor))
+    if any(not cells for cells in floor_space.values()):
+        raise HTTPException(422, "A room is completely covered by the rooms inside it.")
 
     # Validate direct room interior items (shelves, tables, sofas, beds, wardrobes)
     room_children = session.exec(
@@ -233,6 +294,13 @@ def save_map_layout(
             if not parent_s["plan_unplaced"] and parent_s["plan_w"] is not None:
                 if cs["plan_x"] + cs["plan_w"] > parent_s["plan_w"] or cs["plan_y"] + cs["plan_h"] > parent_s["plan_h"]:
                     raise HTTPException(422, "An item inside a room does not fit after resizing that room.")
+            if c_loc.parent_id in floor_space:
+                if not _item_fits(
+                    parent_s, floor_space[c_loc.parent_id], cs["plan_x"], cs["plan_y"], cs["plan_w"], cs["plan_h"]
+                ):
+                    raise HTTPException(
+                        422, "An item inside a room sits outside that room's floor or across a wall."
+                    )
             tier = c_loc.position or "Floor"
             crect = (cs["plan_x"], cs["plan_y"], cs["plan_w"], cs["plan_h"])
             bucket = placed_children.setdefault((c_loc.parent_id, tier), [])
@@ -461,10 +529,13 @@ def turn_on_map(location_id: int, body: LocationMapTurn, session: Session = Depe
         can_swap = cw != ch and ch <= rw and cw <= rh
         nw = ch if can_swap else cw
         nh = cw if can_swap else ch
-        loc.plan_x = max(0, min(loc.plan_x, rw - nw))
-        loc.plan_y = max(0, min(loc.plan_y, rh - nh))
-        loc.plan_w = nw
-        loc.plan_h = nh
+        nx = max(0, min(loc.plan_x, rw - nw))
+        ny = max(0, min(loc.plan_y, rh - nh))
+        floor = _room_floor(session, parent)
+        shape = dict(plan_x=parent.plan_x, plan_y=parent.plan_y, walls_json=parent.walls_json)
+        # in an odd-shaped room, keep the footprint where it is if turning it would leave the floor
+        if floor is None or _item_fits(shape, floor, nx, ny, nw, nh):
+            loc.plan_x, loc.plan_y, loc.plan_w, loc.plan_h = nx, ny, nw, nh
 
     session.add(loc)
     session.commit()

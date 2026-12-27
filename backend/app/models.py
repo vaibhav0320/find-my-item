@@ -118,7 +118,9 @@ class Location(SQLModel, table=True):
     plan_rot: int | None = None  # 0 | 90 | 180 | 270 (orientation for room interior items)
     door_side: str | None = None  # N | E | S | W (first door, synced with doors_json)
     door_offset: int | None = None  # grid units along that wall, where the door starts
-    doors_json: str | None = None  # JSON list of {"side": "N"|"E"|"S"|"W", "offset": int, "width"?: int}
+    doors_json: str | None = None  # JSON list of {"side": "N"|"E"|"S"|"W", "offset": int, "width"?: int, "inset"?: int}
+    cuts_json: str | None = None  # rooms: pieces cut out of the rectangle, [{"x","y","w","h"}] room-relative
+    walls_json: str | None = None  # rooms: partition walls, [{"x","y","dir": "h"|"v","len","gap"?}] room-relative
     # Optional uploaded 3D look for the mini map (at most one of the two is set). No foreign keys on purpose:
     # a deleted / unpublished model just leaves the place on its plain box shape (see services/modelfiles.py).
     model_id: int | None = Field(default=None, index=True)  # a Model3D in somebody's private library

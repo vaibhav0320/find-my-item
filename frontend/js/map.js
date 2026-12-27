@@ -2,9 +2,9 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=24";
-import { openModelPicker } from "./modelpicker.js?v=24";
-import { getActiveHomeId, homeScope } from "./homes.js?v=24";
+import { api } from "./api.js?v=26";
+import { openModelPicker } from "./modelpicker.js?v=26";
+import { getActiveHomeId, homeScope } from "./homes.js?v=26";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -22,10 +22,12 @@ import {
   computeStairWallGaps,
   defaultItemSize,
   doorCenterFor,
+  doorRunLen,
   doorSpanFor,
   dragDoorTo,
   findFreeSpot,
   fixDoor,
+  moveDoorToNextWall,
   normalizeFloorStairs,
   overlaps,
   setDoorWall,
@@ -37,8 +39,20 @@ import {
   stairsSvgFor,
   targetFloorForStair,
   underStairsFreeRect,
-  wallLength,
-} from "./minimap.js?v=24";
+} from "./minimap.js?v=26";
+import {
+  area,
+  compatible,
+  floorTest,
+  isInside,
+  isOnePiece,
+  largestRect,
+  outlineLoops,
+  rectOnFloor,
+  resizeShape,
+  wallCrosses,
+  wallRuns,
+} from "./shapes.js?v=26";
 import {
   CABINET_TYPES,
   button,
@@ -56,7 +70,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=24";
+} from "./ui.js?v=26";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 
@@ -90,6 +104,91 @@ const STAIR_HEADING_LABELS = {
   270: "Heading left (←)",
 };
 const STAIR_HEADING_ARROWS = { 0: "↑", 90: "→", 180: "↓", 270: "←" };
+
+const OPENINGS = [
+  { key: "none", label: "Solid wall" },
+  { key: "door", label: "With a door" },
+  { key: "open", label: "With an open gap" },
+];
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgNode(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  return node;
+}
+
+// A room's outline and partition walls, drawn in grid squares and stretched to the room's box.
+function shapeDrawing() {
+  const svg = svgNode("svg", { class: "plan-shape-svg", preserveAspectRatio: "none", "aria-hidden": "true" });
+  const path = svgNode("path", { class: "plan-shape-outline", "fill-rule": "evenodd", "vector-effect": "non-scaling-stroke" });
+  const walls = svgNode("g", {});
+  svg.append(path, walls);
+  const draw = (e, withWalls) => {
+    svg.setAttribute("viewBox", `0 0 ${e.w} ${e.h}`);
+    const own = floorTest(e, []);
+    path.setAttribute("d", outlineLoops(e.w, e.h, own).map((loop) => `M${loop.map((pt) => pt.join(",")).join("L")}Z`).join(""));
+    fill(walls);
+    if (!withWalls) return;
+    for (const wall of e.walls || []) {
+      const flat = wall.dir === "h";
+      const pieces = wall.gap
+        ? [[0, wall.gap.offset], [wall.gap.offset + wall.gap.width, wall.len]]
+        : [[0, wall.len]];
+      for (const [from, to] of pieces) {
+        if (to <= from) continue;
+        walls.append(
+          svgNode("line", {
+            class: "plan-shape-wall",
+            "vector-effect": "non-scaling-stroke",
+            x1: wall.x + (flat ? from : 0),
+            y1: wall.y + (flat ? 0 : from),
+            x2: wall.x + (flat ? to : 0),
+            y2: wall.y + (flat ? 0 : to),
+          }),
+        );
+      }
+    }
+  };
+  return { svg, draw };
+}
+
+// Resize a room keeping its cut-out pieces and walls; null if nothing sensible would be left.
+function resized(e, w, h) {
+  const next = resizeShape(e, w, h);
+  return next ? fixDoor(next) : null;
+}
+
+// Apply new cuts / walls; null if the room would be split in two or vanish.
+function withShape(e, patch) {
+  const next = { ...e, ...patch };
+  if (next.cuts.length && !isOnePiece(next)) return null;
+  return fixDoor(next);
+}
+
+const fitGap = (wall) => {
+  if (!wall.gap) return wall;
+  const width = Math.min(wall.gap.width, wall.len);
+  return { ...wall, gap: { ...wall.gap, width, offset: clamp(wall.gap.offset, 0, wall.len - width) } };
+};
+
+// Move (or resize) one cut-out piece or wall by whole squares.
+function editPart(e, part, dx, dy, resize = false) {
+  if (part.kind === "cut") {
+    const c = e.cuts[part.idx];
+    const next = resize
+      ? { ...c, w: clamp(c.w + dx, 1, e.w - c.x), h: clamp(c.h + dy, 1, e.h - c.y) }
+      : { ...c, x: clamp(c.x + dx, 0, e.w - c.w), y: clamp(c.y + dy, 0, e.h - c.h) };
+    return withShape(e, { cuts: e.cuts.map((old, i) => (i === part.idx ? next : old)) });
+  }
+  const wall = e.walls[part.idx];
+  const flat = wall.dir === "h";
+  let next;
+  if (resize) next = fitGap({ ...wall, len: clamp(wall.len + (flat ? dx : dy), 1, flat ? e.w - wall.x : e.h - wall.y) });
+  else if (flat) next = { ...wall, x: clamp(wall.x + dx, 0, e.w - wall.len), y: clamp(wall.y + dy, 1, e.h - 1) };
+  else next = { ...wall, x: clamp(wall.x + dx, 1, e.w - 1), y: clamp(wall.y + dy, 0, e.h - wall.len) };
+  return withShape(e, { walls: e.walls.map((old, i) => (i === part.idx ? next : old)) });
+}
 
 function sizeControl(labelText, inputId, initialValue, min, max, onCommit) {
   const input = h("input", {
@@ -222,6 +321,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
   const initialRoomParam = Number(params.get("room")) || null;
   let insideRoomId = null;
   let selectedItemId = null;
+  let selectedPart = null; // { kind: "cut" | "wall", idx } being shaped inside the room
+  let innerForm = null; // { name, busy } while adding a room inside a room
   let addItemForm = null; // { type, position, name, busy }
   if (initialRoomParam && plan.has(initialRoomParam)) {
     currentFloorId = plan.get(initialRoomParam).floor_id;
@@ -278,6 +379,201 @@ function renderEditor(allLocations, rooms, floorsIn) {
     }
   }
 
+  // ---------- shapes: rooms inside rooms, cut-outs and walls ----------
+  const othersOf = (id) =>
+    roomsOnFloor(plan.get(id).floor_id)
+      .filter((r) => r.id !== id)
+      .map((r) => plan.get(r.id));
+  const floorOf = (id) => floorTest(plan.get(id), othersOf(id));
+  const innerRooms = (id) =>
+    roomsOnFloor(plan.get(id).floor_id).filter((r) => r.id !== id && isInside(plan.get(r.id), plan.get(id)));
+  // an item must stand on the room's own floor, with no wall through it
+  const standsIn = (roomId, slot, test = floorOf(roomId)) =>
+    rectOnFloor(slot, test) && !wallCrosses(plan.get(roomId).walls, slot);
+
+  // Furniture that a change left on a cut-out, inside an inner room or across a wall finds a new spot.
+  function settleItems() {
+    for (const r of rooms) {
+      if (!plan.has(r.id)) continue;
+      const test = floorOf(r.id);
+      for (const c of childrenOf(r.id)) {
+        const st = itemPlan.get(c.id);
+        if (!st || st.unplaced || st.x === null || standsIn(r.id, st, test)) continue;
+        itemPlan.set(c.id, { unplaced: false, x: null, y: null, w: null, h: null, rot: st.rot || 0 });
+      }
+    }
+  }
+
+  // Move a room; the rooms inside it travel with it.
+  function moveRoom(id, e0, inner0, dx, dy) {
+    const mx = clamp(dx, -e0.x, GRID_W - e0.w - e0.x);
+    const my = clamp(dy, -e0.y, GRID_H - e0.h - e0.y);
+    plan.set(id, { ...e0, x: e0.x + mx, y: e0.y + my });
+    for (const [innerId, ie] of inner0) plan.set(innerId, { ...ie, x: ie.x + mx, y: ie.y + my });
+  }
+  const innerSnapshot = (id) => innerRooms(id).map((r) => [r.id, { ...plan.get(r.id) }]);
+
+  // Save one change of shape (from a button or a key).
+  function reshape(roomId, next, rebuild = false) {
+    const e = plan.get(roomId);
+    if (!e) return;
+    if (!next) return err.show("That would split the room in two. A room must stay in one piece.");
+    history.push(snapshot());
+    plan.set(roomId, next);
+    settleItems();
+    err.hidden = true;
+    if (rebuild || next.doors.length !== e.doors.length) paint();
+    else {
+      refresh();
+      refreshBar();
+    }
+  }
+
+  const changePart = (roomId, dx, dy, resize = false) => {
+    const e = plan.get(roomId);
+    if (!e || !selectedPart) return;
+    const next = editPart(e, selectedPart, dx, dy, resize);
+    if (next && JSON.stringify(next) === JSON.stringify(e)) return;
+    reshape(roomId, next);
+  };
+
+  function addCut(roomId) {
+    const e = plan.get(roomId);
+    if (e.cuts.length >= 12) return err.show("This room already has the most cut-out pieces it can take.");
+    const w = Math.max(1, Math.round(e.w / 3));
+    const h2 = Math.max(1, Math.round(e.h / 3));
+    const midX = Math.floor((e.w - w) / 2);
+    const midY = Math.floor((e.h - h2) / 2);
+    const spots = [
+      [e.w - w, 0], [0, 0], [e.w - w, e.h - h2], [0, e.h - h2],
+      [midX, 0], [e.w - w, midY], [midX, e.h - h2], [0, midY],
+    ];
+    for (const [x, y] of spots) {
+      const cut = { x, y, w, h: h2 };
+      if (e.cuts.some((c) => overlaps(c, cut))) continue;
+      const next = withShape(e, { cuts: [...e.cuts, cut] });
+      if (!next) continue;
+      selectedPart = { kind: "cut", idx: e.cuts.length };
+      return reshape(roomId, next, true);
+    }
+    err.show("There is no free edge left to cut. Move or remove a cut-out piece first.");
+  }
+
+  function addWall(roomId) {
+    const e = plan.get(roomId);
+    if (e.walls.length >= 12) return err.show("This room already has the most walls it can take.");
+    const open = largestRect(e.w, e.h, floorOf(roomId));
+    const dir = open.w >= open.h ? "v" : "h";
+    const across = dir === "v" ? open.w : open.h;
+    if (across < 2) return err.show("There is not enough open space for a wall in this room.");
+    const len = dir === "v" ? open.h : open.w;
+    const wall = {
+      x: dir === "v" ? open.x + Math.floor(open.w / 2) : open.x,
+      y: dir === "v" ? open.y : open.y + Math.floor(open.h / 2),
+      dir,
+      len,
+    };
+    if (len >= 3) wall.gap = { offset: Math.floor((len - 2) / 2), width: 2, door: true };
+    selectedPart = { kind: "wall", idx: e.walls.length };
+    reshape(roomId, withShape(e, { walls: [...e.walls, wall] }), true);
+  }
+
+  function removePart(roomId) {
+    const e = plan.get(roomId);
+    if (!selectedPart) return;
+    const key = selectedPart.kind === "cut" ? "cuts" : "walls";
+    const next = withShape(e, { [key]: e[key].filter((_, i) => i !== selectedPart.idx) });
+    if (next) selectedPart = null;
+    reshape(roomId, next, true);
+  }
+
+  function updateWall(roomId, change) {
+    const e = plan.get(roomId);
+    const walls = e.walls.map((wall, i) => (i === selectedPart.idx ? fitGap(change(wall)) : wall));
+    reshape(roomId, withShape(e, { walls }));
+  }
+
+  function turnWall(roomId) {
+    const e = plan.get(roomId);
+    updateWall(roomId, (wall) => {
+      const dir = wall.dir === "h" ? "v" : "h";
+      const len = Math.min(wall.len, dir === "h" ? e.w : e.h);
+      const cx = wall.dir === "h" ? wall.x + wall.len / 2 : wall.x;
+      const cy = wall.dir === "h" ? wall.y : wall.y + wall.len / 2;
+      return {
+        ...wall,
+        dir,
+        len,
+        x: dir === "h" ? clamp(Math.round(cx - len / 2), 0, e.w - len) : clamp(Math.round(cx), 1, e.w - 1),
+        y: dir === "h" ? clamp(Math.round(cy), 1, e.h - 1) : clamp(Math.round(cy - len / 2), 0, e.h - len),
+      };
+    });
+  }
+
+  // Put a room (not yet on the map, or brand new) inside another one.
+  function placeInside(outerId, room) {
+    const e = plan.get(outerId);
+    const open = largestRect(e.w, e.h, floorOf(outerId));
+    const w = clamp(Math.floor(open.w / 2), MIN_ROOM, open.w);
+    const h2 = clamp(Math.floor(open.h / 2), MIN_ROOM, open.h);
+    if (open.w < MIN_ROOM || open.h < MIN_ROOM || w * h2 >= area(e)) {
+      return err.show("There is not enough open space in this room. Make it bigger first.");
+    }
+    // bottom-right corner of the open space, door facing into the outer room
+    const entry = fixDoor({
+      floor_id: e.floor_id,
+      x: e.x + open.x + open.w - w,
+      y: e.y + open.y + open.h - h2,
+      w,
+      h: h2,
+      cuts: [],
+      walls: [],
+      doors: [{ side: "W", offset: null }],
+    });
+    history.push(snapshot());
+    plan.set(room.id, entry);
+    clampItemsToRoom(room.id, w, h2);
+    settleItems();
+    innerForm = null;
+    err.hidden = true;
+    paint();
+  }
+
+  async function createInside(outerId) {
+    if (!innerForm || innerForm.busy) return;
+    const name = (innerForm.name || "").trim();
+    if (!name) return err.show("Please type a name for the new room, for example Bathroom.");
+    innerForm.busy = true;
+    paint();
+    try {
+      const created = await api.locations.create({ name, home_id: getActiveHomeId() });
+      allLocations.push(created);
+      rooms.push(created);
+      placeInside(outerId, created);
+    } catch (ex) {
+      if (innerForm) innerForm.busy = false;
+      paint();
+      err.show(ex.message || String(ex));
+    }
+  }
+
+  // First free spot of the given size on the room's floor, among items of the same height level.
+  function freeItemSpot(roomId, loc, size) {
+    const e = plan.get(roomId);
+    const map = effectiveRoomItems(roomId);
+    const sameTierRects = childrenOf(roomId)
+      .filter((c) => c.id !== loc.id && tierOf(c) === tierOf(loc) && map.has(c.id))
+      .map((c) => map.get(c.id));
+    const test = floorOf(roomId);
+    for (let y = 0; y + size.h <= e.h; y++) {
+      for (let x = 0; x + size.w <= e.w; x++) {
+        const cand = { x, y, w: size.w, h: size.h };
+        if (standsIn(roomId, cand, test) && !sameTierRects.some((r) => overlaps(r, cand))) return cand;
+      }
+    }
+    return { x: null, y: null, w: null, h: null }; // let the automatic layout decide
+  }
+
   // Effective room-relative slots for all visible items in a room (combining itemPlan drafts + smart auto-placement)
   function effectiveRoomItems(roomId) {
     const e = plan.get(roomId);
@@ -296,7 +592,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       };
     });
     // For items with explicit draft coords (even if overlapping mid-drag!), preserve their exact draft coords!
-    const autoMap = computeRoomInteriorLayout(e, synthChildren, stairsOnFloor(e.floor_id));
+    const autoMap = computeRoomInteriorLayout(e, synthChildren, stairsOnFloor(e.floor_id), { others: othersOf(roomId) });
     const result = new Map();
     for (const c of synthChildren) {
       if (c.plan_unplaced) continue;
@@ -350,7 +646,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const e = plan.get(id);
     if (!e) return false;
     return rooms.some(
-      (r) => r.id !== id && plan.has(r.id) && plan.get(r.id).floor_id === e.floor_id && overlaps(e, plan.get(r.id)),
+      (r) => r.id !== id && plan.has(r.id) && plan.get(r.id).floor_id === e.floor_id && !compatible(e, plan.get(r.id)),
     );
   };
 
@@ -367,6 +663,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const loc = allLocations.find((l) => l.id === itemId);
     if (!cur || !loc) return false;
     const tier = tierOf(loc);
+    if (!standsIn(roomId, cur)) return true;
     return childrenOf(roomId).some((other) => {
       if (other.id === itemId || tierOf(other) !== tier) return false;
       const oSlot = map.get(other.id);
@@ -379,10 +676,34 @@ function renderEditor(allLocations, rooms, floorsIn) {
       const list = roomsOnFloor(f.id);
       for (let i = 0; i < list.length; i++) {
         for (let j = i + 1; j < list.length; j++) {
-          if (overlaps(plan.get(list[i].id), plan.get(list[j].id))) {
+          if (!compatible(plan.get(list[i].id), plan.get(list[j].id))) {
             return { a: list[i], b: list[j], floor: f };
           }
         }
+      }
+    }
+    return null;
+  }
+
+  // A room whose floor is taken up entirely by the rooms inside it.
+  function firstCoveredRoom() {
+    for (const f of floors) {
+      for (const room of roomsOnFloor(f.id)) {
+        const e = plan.get(room.id);
+        if (!largestRect(e.w, e.h, floorOf(room.id)).w) return { room, floor: f };
+      }
+    }
+    return null;
+  }
+
+  // An item placed by hand on a cut-out, inside an inner room or across a wall.
+  function firstStrandedItem() {
+    for (const r of rooms) {
+      if (!plan.has(r.id)) continue;
+      const test = floorOf(r.id);
+      for (const c of childrenOf(r.id)) {
+        const st = itemPlan.get(c.id);
+        if (st && !st.unplaced && st.x !== null && !standsIn(r.id, st, test)) return { room: r, item: c };
       }
     }
     return null;
@@ -426,6 +747,18 @@ function renderEditor(allLocations, rooms, floorsIn) {
   }
 
   function updateConflictBanner() {
+    const covered = firstCoveredRoom();
+    const stranded = firstStrandedItem();
+    if (covered) {
+      conflictNote.textContent = `${covered.room.name} is completely covered by the rooms inside it. Make one smaller before saving.`;
+      conflictNote.hidden = false;
+      return;
+    }
+    if (stranded) {
+      conflictNote.textContent = `${stranded.item.name} in ${stranded.room.name} is off the floor or across a wall. Move it before saving.`;
+      conflictNote.hidden = false;
+      return;
+    }
     if (insideRoomId && plan.has(insideRoomId)) {
       const r = rooms.find((rm) => rm.id === insideRoomId);
       const kids = childrenOf(insideRoomId);
@@ -529,10 +862,17 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const y = clamp(e.y, 0, GRID_H - h2);
     if (w === e.w && h2 === e.h && x === e.x && y === e.y) return;
     const prevCount = e.doors.length;
+    const updated = resized({ ...e, x, y }, w, h2);
+    if (!updated) {
+      err.show("That size would remove the whole room. Make the cut-out pieces smaller first.");
+      activeWidthCtrl?.set(e.w);
+      activeLengthCtrl?.set(e.h);
+      return;
+    }
     history.push(snapshot());
-    const updated = fixDoor({ ...e, x, y, w, h: h2 });
     plan.set(id, updated);
     clampItemsToRoom(id, w, h2);
+    settleItems();
     selectedDoorIdx = clamp(selectedDoorIdx, 0, updated.doors.length - 1);
     err.hidden = true;
     if (updated.doors.length !== prevCount) paint();
@@ -542,14 +882,21 @@ function renderEditor(allLocations, rooms, floorsIn) {
   function nudge(id, dx, dy, resize = false) {
     const e = plan.get(id);
     if (!e) return;
-    const next = resize
-      ? fixDoor({ ...e, w: clamp(e.w + dx, MIN_ROOM, GRID_W - e.x), h: clamp(e.h + dy, MIN_ROOM, GRID_H - e.y) })
-      : { ...e, x: clamp(e.x + dx, 0, GRID_W - e.w), y: clamp(e.y + dy, 0, GRID_H - e.h) };
-    if (next.x === e.x && next.y === e.y && next.w === e.w && next.h === e.h) return;
     const prevCount = e.doors.length;
-    history.push(snapshot());
-    plan.set(id, next);
-    if (resize) clampItemsToRoom(id, next.w, next.h);
+    const before = snapshot();
+    if (resize) {
+      const next = resized(e, clamp(e.w + dx, MIN_ROOM, GRID_W - e.x), clamp(e.h + dy, MIN_ROOM, GRID_H - e.y));
+      if (!next || (next.w === e.w && next.h === e.h)) return;
+      plan.set(id, next);
+      clampItemsToRoom(id, next.w, next.h);
+    } else {
+      moveRoom(id, e, innerSnapshot(id), dx, dy);
+      const now = plan.get(id);
+      if (now.x === e.x && now.y === e.y) return;
+    }
+    history.push(before);
+    settleItems();
+    const next = plan.get(id);
     selectedDoorIdx = clamp(selectedDoorIdx, 0, next.doors.length - 1);
     err.hidden = true;
     if (next.doors.length !== prevCount) paint();
@@ -631,19 +978,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const e = plan.get(roomId);
     const loc = allLocations.find((l) => l.id === itemId);
     if (!e || !loc) return;
-    const def = defaultItemSize(loc, e.w, e.h);
-    const map = effectiveRoomItems(roomId);
-    const sameTierRects = childrenOf(roomId)
-      .filter((c) => c.id !== itemId && tierOf(c) === tierOf(loc) && map.has(c.id))
-      .map((c) => map.get(c.id));
-    let placed = null;
-    for (let y = 0; y + def.h <= e.h && !placed; y++) {
-      for (let x = 0; x + def.w <= e.w && !placed; x++) {
-        const cand = { x, y, w: def.w, h: def.h };
-        if (!sameTierRects.some((r) => overlaps(r, cand))) placed = cand;
-      }
-    }
-    if (!placed) placed = { x: 0, y: 0, w: def.w, h: def.h };
+    const placed = freeItemSpot(roomId, loc, defaultItemSize(loc, e.w, e.h));
     history.push(snapshot());
     itemPlan.set(itemId, { unplaced: false, ...placed, rot: 0 });
     selectedItemId = itemId;
@@ -666,19 +1001,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       });
       allLocations.push(created);
       const e = plan.get(roomId);
-      const def = defaultItemSize(created, e.w, e.h);
-      const map = effectiveRoomItems(roomId);
-      const sameTierRects = childrenOf(roomId)
-        .filter((c) => c.id !== created.id && tierOf(c) === tierOf(created) && map.has(c.id))
-        .map((c) => map.get(c.id));
-      let spot = null;
-      for (let y = 0; y + def.h <= e.h && !spot; y++) {
-        for (let x = 0; x + def.w <= e.w && !spot; x++) {
-          const cand = { x, y, w: def.w, h: def.h };
-          if (!sameTierRects.some((r) => overlaps(r, cand))) spot = cand;
-        }
-      }
-      if (!spot) spot = { x: 0, y: 0, w: def.w, h: def.h };
+      const spot = freeItemSpot(roomId, created, defaultItemSize(created, e.w, e.h));
       itemPlan.set(created.id, { unplaced: false, ...spot, rot: 0 });
       selectedItemId = created.id;
       addItemForm = null;
@@ -864,8 +1187,9 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const taken = roomsOnFloor(currentFloorId).map((r) => plan.get(r.id));
     const spot = findFreeSpot(taken, [[w, h2]]) || { x: 0, y: 0, w, h: h2 };
     history.push(snapshot());
-    plan.set(room.id, fixDoor({ floor_id: currentFloorId, x: spot.x, y: spot.y, w: spot.w, h: spot.h }));
+    plan.set(room.id, fixDoor({ floor_id: currentFloorId, x: spot.x, y: spot.y, w: spot.w, h: spot.h, cuts: [], walls: [] }));
     clampItemsToRoom(room.id, spot.w, spot.h);
+    settleItems();
     selectedRoomId = room.id;
     selectedDoorIdx = 0;
     selectedStairIdx = null;
@@ -873,8 +1197,17 @@ function renderEditor(allLocations, rooms, floorsIn) {
     paint();
   }
 
-  function unplaceRoom(id) {
+  async function unplaceRoom(id) {
     if (!plan.has(id)) return;
+    const shape = plan.get(id);
+    if (shape.cuts.length || shape.walls.length) {
+      const name = rooms.find((r) => r.id === id)?.name || "this room";
+      const ok = await confirmSheet(`Remove ${name} from the map? Its cut-out pieces and walls will be lost.`, {
+        confirmLabel: "Remove from map",
+        danger: true,
+      });
+      if (!ok || !plan.has(id)) return;
+    }
     history.push(snapshot());
     plan.delete(id);
     if (insideRoomId === id) insideRoomId = null;
@@ -889,7 +1222,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
   async function clearAllRooms() {
     if (!plan.size) return;
     const ok = await confirmSheet(
-      "Clear all rooms off the map so you can place and size them yourself? Your rooms, cabinets, and items stay safe.",
+      "Clear all rooms off the map so you can place and size them yourself? Your rooms, cabinets, and items stay safe, but room shapes and walls you added will be lost.",
       { confirmLabel: "Clear all rooms", danger: true },
     );
     if (!ok) return;
@@ -919,7 +1252,13 @@ function renderEditor(allLocations, rooms, floorsIn) {
     });
     const start = toUnits(ev.clientX, ev.clientY);
 
-    if (mode === "item-move" || mode === "item-resize") {
+    const shaping = mode.startsWith("cut-") || mode.startsWith("wall-");
+    const part = shaping ? { kind: mode.split("-")[0], idx: subIndex } : null;
+    if (shaping) {
+      selectedPart = part;
+      refresh();
+      refreshBar();
+    } else if (mode === "item-move" || mode === "item-resize") {
       if (selectedItemId !== targetObj.id) {
         selectedItemId = targetObj.id;
         refresh();
@@ -942,9 +1281,10 @@ function renderEditor(allLocations, rooms, floorsIn) {
 
     const before = snapshot();
     const e0 =
-      mode === "move" || mode === "resize" || mode === "door"
+      mode === "move" || mode === "resize" || mode === "door" || shaping
         ? JSON.parse(JSON.stringify(plan.get(targetObj.id)))
         : null;
+    const inner0 = mode === "move" ? innerSnapshot(targetObj.id) : [];
     const item0 =
       (mode === "item-move" || mode === "item-resize") && insideRoomId
         ? ensureMaterializedSlot(insideRoomId, targetObj.id)
@@ -959,24 +1299,33 @@ function renderEditor(allLocations, rooms, floorsIn) {
       const dx = Math.round(p.x - start.x);
       const dy = Math.round(p.y - start.y);
       if (mode === "move") {
-        plan.set(targetObj.id, { ...e0, x: clamp(e0.x + dx, 0, GRID_W - e0.w), y: clamp(e0.y + dy, 0, GRID_H - e0.h) });
+        moveRoom(targetObj.id, e0, inner0, dx, dy);
       } else if (mode === "resize") {
         const nw = clamp(e0.w + dx, MIN_ROOM, GRID_W - e0.x);
         const nh = clamp(e0.h + dy, MIN_ROOM, GRID_H - e0.y);
-        plan.set(targetObj.id, fixDoor({ ...e0, w: nw, h: nh }));
-        clampItemsToRoom(targetObj.id, nw, nh);
+        const next = resized(e0, nw, nh);
+        if (next) {
+          plan.set(targetObj.id, next);
+          clampItemsToRoom(targetObj.id, nw, nh);
+        }
+      } else if (shaping) {
+        const next = editPart(e0, part, dx, dy, mode.endsWith("resize"));
+        if (next) plan.set(targetObj.id, next);
       } else if (mode === "door") {
         const localX = inRoom ? p.x : p.x - e0.x;
         const localY = inRoom ? p.y : p.y - e0.y;
-        const near = [
-          ["N", Math.abs(localY)],
-          ["S", Math.abs(localY - e0.h)],
-          ["W", Math.abs(localX)],
-          ["E", Math.abs(localX - e0.w)],
-        ].sort((a, b) => a[1] - b[1])[0][0];
-        const doorObj = e0.doors[subIndex] || { side: near, offset: 0 };
-        const dLen = doorSpanFor(doorObj, wallLength(e0, near));
-        const along = near === "N" || near === "S" ? localX : localY;
+        // the nearest piece of wall, outer or inner
+        const gap = (run) => {
+          const flat = run.side === "N" || run.side === "S";
+          const line = run.side === "N" || run.side === "W" ? run.inset : (flat ? e0.h : e0.w) - run.inset;
+          const along = flat ? localX : localY;
+          const across = flat ? localY : localX;
+          return Math.hypot(Math.max(0, run.start - along, along - run.start - run.len), across - line);
+        };
+        const near = wallRuns(e0).sort((a, b) => gap(a) - gap(b))[0];
+        const doorObj = e0.doors[subIndex] || { side: near.side, offset: 0 };
+        const dLen = doorSpanFor(doorObj, near.len);
+        const along = near.side === "N" || near.side === "S" ? localX : localY;
         plan.set(targetObj.id, dragDoorTo(e0, subIndex, near, Math.round(along - dLen / 2)));
       } else if (mode === "item-move" && item0 && inRoom) {
         itemPlan.set(targetObj.id, {
@@ -1017,6 +1366,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       } else {
         history.push(before);
         err.hidden = true;
+        settleItems();
       }
       if (e0) {
         const curDoorsCount = plan.get(targetObj.id)?.doors?.length || 0;
@@ -1052,6 +1402,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
         door_side: e.door_side,
         door_offset: e.door_offset,
         doors: e.doors,
+        cuts: e.cuts || [],
+        walls: e.walls || [],
       };
     });
 
@@ -1097,6 +1449,26 @@ function renderEditor(allLocations, rooms, floorsIn) {
         err.show(`${overlap.a.name} and ${overlap.b.name} overlap on ${overlap.floor.name}. Move or resize one before saving.`);
         return;
       }
+      const covered = firstCoveredRoom();
+      if (covered) {
+        insideRoomId = null;
+        currentFloorId = covered.floor.id;
+        selectedRoomId = covered.room.id;
+        selectedStairIdx = null;
+        paint();
+        err.show(`${covered.room.name} is completely covered by the rooms inside it. Make one smaller before saving.`);
+        return;
+      }
+      const stranded = firstStrandedItem();
+      if (stranded) {
+        currentFloorId = plan.get(stranded.room.id).floor_id;
+        selectedRoomId = stranded.room.id;
+        insideRoomId = stranded.room.id;
+        selectedItemId = stranded.item.id;
+        paint();
+        err.show(`${stranded.item.name} is off the floor or across a wall in ${stranded.room.name}. Move it before saving.`);
+        return;
+      }
       const sOverlap = firstStairOverlap();
       if (sOverlap) {
         insideRoomId = null;
@@ -1119,7 +1491,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       }
     } else {
       const ok = await confirmSheet(
-        "Place all rooms and furniture back onto the map automatically?",
+        "Place all rooms and furniture back onto the map automatically? Room shapes and walls you added will be removed.",
         { confirmLabel: "Reset map" },
       );
       if (!ok) return;
@@ -1212,10 +1584,15 @@ function renderEditor(allLocations, rooms, floorsIn) {
   function moveToFloor(id, floorId) {
     const e = plan.get(id);
     if (!e || e.floor_id === floorId) return;
+    const inner = innerSnapshot(id);
     const taken = roomsOnFloor(floorId).map((r) => plan.get(r.id));
     const spot = findFreeSpot(taken, [[e.w, e.h]]) || { x: 0, y: 0, w: e.w, h: e.h };
     history.push(snapshot());
     plan.set(id, fixDoor({ ...e, ...spot, floor_id: floorId }));
+    for (const [innerId, ie] of inner) {
+      plan.set(innerId, { ...ie, x: ie.x + spot.x - e.x, y: ie.y + spot.y - e.y, floor_id: floorId });
+    }
+    settleItems();
     currentFloorId = floorId;
     selectedStairIdx = null;
     err.hidden = true;
@@ -1227,7 +1604,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const doorIdx = clamp(selectedDoorIdx, 0, e.doors.length - 1);
     selectedDoorIdx = doorIdx;
     const activeDoor = e.doors[doorIdx];
-    const wLen = wallLength(e, activeDoor.side);
+    const wLen = doorRunLen(e, activeDoor);
     const activeWidth = doorSpanFor(activeDoor, wLen);
     const canAddMoreDoors = Boolean(addDoorToRoom(e));
 
@@ -1347,6 +1724,20 @@ function renderEditor(allLocations, rooms, floorsIn) {
       }),
       widthPicker,
       slidePad,
+      wallRuns(e).length > 4
+        ? button("Move door to the next wall", {
+            small: true,
+            onclick: () => {
+              const next = moveDoorToNextWall(plan.get(room.id), doorIdx);
+              if (!next) return err.show("No other wall has room for this door.");
+              history.push(snapshot());
+              plan.set(room.id, next);
+              err.hidden = true;
+              refresh();
+              refreshBar();
+            },
+          })
+        : null,
     );
   }
 
@@ -1394,7 +1785,12 @@ function renderEditor(allLocations, rooms, floorsIn) {
       );
     }
 
-    for (const room of here) {
+    // rooms live in their own layer so that smaller rooms (inside others) always sit on top
+    const roomsLayer = h("div", { class: "plan-rooms-layer" });
+    planEl.append(roomsLayer);
+
+    for (const room of [...here].sort((a, b) => area(plan.get(b.id)) - area(plan.get(a.id)))) {
+      const drawing = shapeDrawing();
       const dimBadge = h("span", { class: "plan-room-dim" }, "");
       const label = h(
         "div",
@@ -1429,20 +1825,21 @@ function renderEditor(allLocations, rooms, floorsIn) {
             nudge(room.id, ...keys[ev.key], ev.shiftKey);
           },
         },
+        drawing.svg,
         label,
       );
       const resize = h(
         "button",
         {
           type: "button",
-          class: "plan-resize",
+          class: "plan-resize free",
           "aria-label": `Drag to resize ${room.name}`,
           onpointerdown: (ev) => beginDrag(ev, "resize", room),
         },
         "↘",
       );
-      el.append(resize);
-      planEl.append(el);
+      roomsLayer.append(el);
+      planEl.append(resize);
 
       const initialDoors = plan.get(room.id)?.doors || [{ side: "S", offset: 0 }];
       const doorDomList = initialDoors.map((_, dIdx) => {
@@ -1474,12 +1871,27 @@ function renderEditor(allLocations, rooms, floorsIn) {
         const e = plan.get(room.id);
         if (!e) return;
         place(el, e.x, e.y, e.w, e.h);
+        const size = area(e);
+        el.style.zIndex = String(1 + roomsOnFloor(e.floor_id).filter((r) => area(plan.get(r.id)) > size).length);
         dimBadge.textContent = `${e.w} × ${e.h}`;
         const sel = room.id === selectedRoomId && selectedStairIdx === null;
         el.classList.toggle("selected", sel);
         el.classList.toggle("conflict", hasConflict(room.id));
-        el.classList.toggle("narrow", e.w < 6 || e.h < 5);
+        el.classList.toggle("shaped", e.cuts.length > 0);
+        drawing.draw(e, true);
+        // the name goes on the largest open part of the room
+        const open = largestRect(e.w, e.h, floorOf(room.id));
+        const whole = open.w === e.w && open.h === e.h;
+        Object.assign(label.style, {
+          position: whole ? "" : "absolute",
+          left: whole ? "" : `${(open.x / e.w) * 100}%`,
+          top: whole ? "" : `${(open.y / e.h) * 100}%`,
+          width: whole ? "" : `${(open.w / e.w) * 100}%`,
+          height: whole ? "" : `${(open.h / e.h) * 100}%`,
+        });
+        el.classList.toggle("narrow", open.w < 6 || open.h < 5);
         resize.hidden = !sel;
+        place(resize, e.x + e.w, e.y + e.h);
 
         for (const item of doorDomList) {
           const d = e.doors[item.dIdx];
@@ -1506,8 +1918,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
             item.gap.style.top = pctY(e.y + d.offset);
             item.gap.style.left = `calc(${pctX(c.x)} - ${side === "E" ? "0.3rem" : "0.05rem"})`;
           }
-          const bx = side === "E" ? e.x + e.w - dLen : side === "W" ? e.x : e.x + d.offset;
-          const by = side === "S" ? e.y + e.h - dLen : side === "N" ? e.y : e.y + d.offset;
+          const bx = side === "E" ? c.x - dLen : side === "W" ? c.x : e.x + d.offset;
+          const by = side === "S" ? c.y - dLen : side === "N" ? c.y : e.y + d.offset;
           place(item.door, bx, by, dLen, dLen);
           item.door.firstChild.style.transform = `rotate(${{ S: 0, W: 90, N: 180, E: 270 }[side]}deg)`;
           item.handle.style.left = pctX(c.x);
@@ -1602,6 +2014,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
       class: "plan plan-flat plan-room-zoom arranging",
       style: `aspect-ratio:${e.w} / ${e.h};background-size:${100 / e.w}% ${100 / e.h}%;`,
     });
+
+    buildShapeParts(room, place);
 
     // Show any staircase footprint overlapping this room:
     // - Low entry steps (or sunken "down" stairs) as blocked ghost area
@@ -1765,23 +2179,24 @@ function renderEditor(allLocations, rooms, floorsIn) {
         dItem.gap.hidden = false;
         dItem.door.hidden = false;
         dItem.handle.hidden = false;
-        const dLen = doorSpanFor(d, wallLength(curRoom, d.side));
+        const at = doorCenterFor(curRoom, d);
+        const dLen = at.len;
         const side = d.side;
-        const cx = side === "N" || side === "S" ? d.offset + dLen / 2 : side === "W" ? 0 : curRoom.w;
-        const cy = side === "W" || side === "E" ? d.offset + dLen / 2 : side === "N" ? 0 : curRoom.h;
+        const cx = at.x - curRoom.x;
+        const cy = at.y - curRoom.y;
         if (side === "N" || side === "S") {
           dItem.gap.style.height = "0.45rem";
           dItem.gap.style.width = pctX(dLen);
-          dItem.gap.style.top = side === "N" ? "-0.26rem" : "calc(100% - 0.18rem)";
+          dItem.gap.style.top = `calc(${pctY(cy)} - 0.22rem)`;
           dItem.gap.style.left = pctX(d.offset);
         } else {
           dItem.gap.style.width = "0.45rem";
           dItem.gap.style.height = pctY(dLen);
           dItem.gap.style.top = pctY(d.offset);
-          dItem.gap.style.left = side === "W" ? "-0.26rem" : "calc(100% - 0.18rem)";
+          dItem.gap.style.left = `calc(${pctX(cx)} - 0.22rem)`;
         }
-        const bx = side === "E" ? curRoom.w - dLen : side === "W" ? 0 : d.offset;
-        const by = side === "S" ? curRoom.h - dLen : side === "N" ? 0 : d.offset;
+        const bx = side === "E" ? cx - dLen : side === "W" ? cx : d.offset;
+        const by = side === "S" ? cy - dLen : side === "N" ? cy : d.offset;
         place(dItem.door, bx, by, dLen, Math.min(curRoom.h, dLen));
         dItem.door.firstChild.style.transform = `rotate(${{ S: 0, W: 90, N: 180, E: 270 }[side]}deg)`;
         dItem.handle.style.left = pctX(cx);
@@ -1793,6 +2208,293 @@ function renderEditor(allLocations, rooms, floorsIn) {
 
     refresh();
     return planEl;
+  }
+
+  // Cut-out pieces, partition walls and inner rooms drawn (and dragged) in the zoomed room view.
+  function buildShapeParts(room, place) {
+    const start = plan.get(room.id);
+    const drawing = shapeDrawing();
+    drawing.svg.classList.add("plan-zoom-shape");
+    const board = planEl;
+    board.append(drawing.svg);
+
+    for (const inner of innerRooms(room.id)) {
+      const block = h("div", { class: "plan-inner-room", "aria-hidden": "true" }, h("span", {}, inner.name));
+      board.append(block);
+      geo.push(() => {
+        const e = plan.get(room.id);
+        const ie = plan.get(inner.id);
+        place(block, ie.x - e.x, ie.y - e.y, ie.w, ie.h);
+      });
+    }
+
+    const partEl = (kind, idx, cls, label, ...children) =>
+      h(
+        "div",
+        {
+          class: cls,
+          tabindex: "0",
+          role: "group",
+          "aria-label": `${label}. Drag or use arrow keys to move, Shift + Arrow keys to resize.`,
+          onpointerdown: (ev) => beginDrag(ev, `${kind}-move`, room, idx),
+          onfocus: () => {
+            if (selectedPart?.kind !== kind || selectedPart.idx !== idx) {
+              selectedPart = { kind, idx };
+              refresh();
+              refreshBar();
+            }
+          },
+          onkeydown: (ev) => {
+            if (ev.key === "Delete" || ev.key === "Backspace") {
+              ev.preventDefault();
+              removePart(room.id);
+              return;
+            }
+            const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+            if (!keys[ev.key]) return;
+            ev.preventDefault();
+            changePart(room.id, ...keys[ev.key], ev.shiftKey);
+          },
+        },
+        ...children,
+      );
+    const isSel = (kind, idx) => selectedPart?.kind === kind && selectedPart.idx === idx;
+
+    start.cuts.forEach((_, idx) => {
+      const el = partEl("cut", idx, "plan-cut", `Cut-out piece ${idx + 1}`, h("span", {}, `Cut ${idx + 1}`));
+      board.append(el);
+      geo.push(() => {
+        const c = plan.get(room.id).cuts[idx];
+        el.hidden = !c;
+        if (!c) return;
+        place(el, c.x, c.y, c.w, c.h);
+        el.classList.toggle("selected", isSel("cut", idx));
+      });
+    });
+
+    start.walls.forEach((_, idx) => {
+      const gap = h("div", { class: "plan-wall-gap", "aria-hidden": "true" });
+      const el = partEl("wall", idx, "plan-wall", `Wall ${idx + 1}`, gap);
+      board.append(el);
+      geo.push(() => {
+        const e = plan.get(room.id);
+        const wall = e.walls[idx];
+        el.hidden = !wall;
+        if (!wall) return;
+        const flat = wall.dir === "h";
+        el.classList.toggle("flat", flat);
+        el.classList.toggle("upright", !flat);
+        el.classList.toggle("selected", isSel("wall", idx));
+        el.style.left = `${(wall.x / e.w) * 100}%`;
+        el.style.top = `${(wall.y / e.h) * 100}%`;
+        el.style.width = flat ? `${(wall.len / e.w) * 100}%` : "";
+        el.style.height = flat ? "" : `${(wall.len / e.h) * 100}%`;
+        gap.hidden = !wall.gap;
+        if (!wall.gap) return;
+        const from = `${(wall.gap.offset / wall.len) * 100}%`;
+        const size = `${(wall.gap.width / wall.len) * 100}%`;
+        Object.assign(gap.style, flat ? { left: from, width: size, top: "", height: "" } : { top: from, height: size, left: "", width: "" });
+        gap.classList.toggle("with-door", wall.gap.door);
+      });
+    });
+
+    const handle = h(
+      "button",
+      {
+        type: "button",
+        class: "plan-resize free",
+        "aria-label": "Drag to resize the selected piece or wall",
+        onpointerdown: (ev) => selectedPart && beginDrag(ev, `${selectedPart.kind}-resize`, room, selectedPart.idx),
+      },
+      "↘",
+    );
+    board.append(handle);
+
+    geo.push(() => {
+      const e = plan.get(room.id);
+      drawing.draw(e, false);
+      board.classList.toggle("shaped", e.cuts.length > 0);
+      const list = selectedPart && (selectedPart.kind === "cut" ? e.cuts : e.walls);
+      const part = list?.[selectedPart.idx];
+      handle.hidden = !part;
+      if (!part) return;
+      const flat = part.dir === "h";
+      const x = selectedPart.kind === "cut" ? part.x + part.w : part.x + (flat ? part.len : 0);
+      const y = selectedPart.kind === "cut" ? part.y + part.h : part.y + (flat ? 0 : part.len);
+      place(handle, x, y);
+    });
+  }
+
+  // The "Shape and walls" card of the zoomed room view.
+  function buildShapeCard(room) {
+    const e = plan.get(room.id);
+    const list = selectedPart && (selectedPart.kind === "cut" ? e.cuts : e.walls);
+    if (!list?.[selectedPart.idx]) selectedPart = null;
+
+    const pills = [
+      ...e.cuts.map((_, idx) => ({ kind: "cut", idx, label: `Cut ${idx + 1}` })),
+      ...e.walls.map((_, idx) => ({ kind: "wall", idx, label: `Wall ${idx + 1}` })),
+    ].map((p) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "pill pill-compact",
+          "aria-pressed": String(selectedPart?.kind === p.kind && selectedPart.idx === p.idx),
+          onclick: () => {
+            selectedPart = { kind: p.kind, idx: p.idx };
+            refresh();
+            refreshBar();
+          },
+        },
+        p.label,
+      ),
+    );
+
+    const movePad = () =>
+      h(
+        "div",
+        { class: "plan-pad", "aria-label": "Move the selected piece or wall" },
+        [["↑ Up", 0, -1], ["← Left", -1, 0], ["→ Right", 1, 0], ["↓ Down", 0, 1]].map(([label, dx, dy]) =>
+          button(label, { small: true, onclick: () => changePart(room.id, dx, dy) }),
+        ),
+      );
+
+    let controls = null;
+    if (selectedPart?.kind === "cut") {
+      const c = e.cuts[selectedPart.idx];
+      const width = sizeControl("Cut width", "cut-width", c.w, 1, e.w - c.x, (v) => changePart(room.id, v - c.w, 0, true));
+      const length = sizeControl("Cut length", "cut-length", c.h, 1, e.h - c.y, (v) => changePart(room.id, 0, v - c.h, true));
+      controls = [
+        h("div", { class: "dim-grid" }, width.element, length.element),
+        movePad(),
+        button("Remove this cut", { small: true, danger: true, iconName: "trash", onclick: () => removePart(room.id) }),
+      ];
+    } else if (selectedPart?.kind === "wall") {
+      const wall = e.walls[selectedPart.idx];
+      const flat = wall.dir === "h";
+      const longest = flat ? e.w - wall.x : e.h - wall.y;
+      const length = sizeControl("Wall length", "wall-length", wall.len, 1, longest, (v) =>
+        updateWall(room.id, (old) => ({ ...old, len: v })),
+      );
+      const opening = wall.gap ? (wall.gap.door ? "door" : "open") : "none";
+      const gapWidth = wall.gap
+        ? sizeControl("Opening width", "gap-width", wall.gap.width, 1, Math.min(8, wall.len), (v) =>
+            updateWall(room.id, (old) => ({ ...old, gap: { ...old.gap, width: v } })),
+          )
+        : null;
+      const slide = (step) => updateWall(room.id, (old) => ({ ...old, gap: { ...old.gap, offset: old.gap.offset + step } }));
+      controls = [
+        h("div", { class: "dim-grid" }, length.element, gapWidth?.element),
+        pillGroup(OPENINGS, opening, (key) =>
+          updateWall(room.id, (old) => {
+            if (key === "none") return { x: old.x, y: old.y, dir: old.dir, len: old.len };
+            const width = old.gap?.width || Math.min(2, old.len);
+            const offset = old.gap?.offset ?? Math.floor((old.len - width) / 2);
+            return { ...old, gap: { offset, width, door: key === "door" } };
+          }),
+        ),
+        wall.gap
+          ? h(
+              "div",
+              { class: "row-actions" },
+              button("← Slide opening", { small: true, onclick: () => slide(-1) }),
+              button("Slide opening →", { small: true, onclick: () => slide(1) }),
+            )
+          : null,
+        movePad(),
+        h(
+          "div",
+          { class: "row-actions" },
+          button("Turn wall", { small: true, iconName: "rotateRight", onclick: () => turnWall(room.id) }),
+          button("Remove this wall", { small: true, danger: true, iconName: "trash", onclick: () => removePart(room.id) }),
+        ),
+      ];
+    }
+
+    const loose = unplacedRooms();
+    const innerCard = innerForm
+      ? h(
+          "form",
+          {
+            class: "card map-add-furn-form",
+            onsubmit: (ev) => {
+              ev.preventDefault();
+              createInside(room.id);
+            },
+          },
+          h("strong", {}, `Add a room inside ${room.name}`),
+          loose.length
+            ? h(
+                "div",
+                { class: "row-actions" },
+                loose.map((r) => button(`Put ${r.name} inside`, { small: true, onclick: () => placeInside(room.id, r) })),
+              )
+            : null,
+          h(
+            "div",
+            { class: "field" },
+            h("label", { class: "label", for: "inner-room-name" }, loose.length ? "Or make a new room" : "Name of the new room"),
+            h("input", {
+              id: "inner-room-name",
+              type: "text",
+              maxlength: "80",
+              value: innerForm.name,
+              placeholder: "e.g. Bathroom",
+              oninput: (ev) => {
+                innerForm.name = ev.target.value;
+              },
+            }),
+          ),
+          h(
+            "div",
+            { class: "row-actions" },
+            button(innerForm.busy ? "Adding…" : "Add the new room", { type: "submit", primary: true, small: true, iconName: "plus" }),
+            button("Cancel", {
+              small: true,
+              onclick: () => {
+                innerForm = null;
+                paint();
+              },
+            }),
+          ),
+        )
+      : null;
+
+    return h(
+      "div",
+      { class: "card map-inspector map-shape-card" },
+      h("strong", {}, "Shape and walls"),
+      pills.length
+        ? null
+        : h("p", { class: "muted small" }, "Cut out pieces to make an L or U shaped room, or add walls to divide it."),
+      h(
+        "div",
+        { class: "row-actions" },
+        button("Cut out a piece", { small: true, iconName: "minus", onclick: () => addCut(room.id) }),
+        button("Add a wall", { small: true, iconName: "plus", onclick: () => addWall(room.id) }),
+        button("Add a room inside", {
+          small: true,
+          iconName: "door",
+          onclick: () => {
+            innerForm = { name: "", busy: false };
+            paint();
+          },
+        }),
+        e.cuts.length
+          ? button("Make square again", {
+              small: true,
+              onclick: () => {
+                selectedPart = null;
+                reshape(room.id, withShape(plan.get(room.id), { cuts: [] }), true);
+              },
+            })
+          : null,
+      ),
+      innerCard,
+      pills.length ? h("div", { class: "pills map-stairs-pills", role: "group", "aria-label": "Cut-outs and walls" }, pills) : null,
+      controls,
+    );
   }
 
   // ---------- inspector & placement controls ----------
@@ -2072,6 +2774,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
             onclick: () => {
               insideRoomId = null;
               addItemForm = null;
+              innerForm = null;
+              selectedPart = null;
               paint();
             },
           }),
@@ -2093,6 +2797,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
             : null,
           undoBtn,
         ),
+        buildShapeCard(room),
         addFormCard,
         itemPills,
         itemInspector,
@@ -2105,6 +2810,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
             onclick: () => {
               insideRoomId = null;
               addItemForm = null;
+              innerForm = null;
+              selectedPart = null;
               paint();
             },
           }),
@@ -2189,6 +2896,17 @@ function renderEditor(allLocations, rooms, floorsIn) {
             },
           },
         ),
+        button("Change shape, add walls or a room inside", {
+          small: true,
+          iconName: "edit",
+          onclick: () => {
+            insideRoomId = sel.id;
+            selectedItemId = null;
+            selectedPart = null;
+            addItemForm = null;
+            paint();
+          },
+        }),
         h("div", { class: "dim-grid" }, activeWidthCtrl.element, activeLengthCtrl.element),
         h("div", { class: "plan-pad", "aria-label": "Move the room" }, movePad),
         buildDoorsSection(sel, e),

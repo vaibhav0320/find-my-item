@@ -214,13 +214,41 @@ class RoomDoor(BaseModel):
     side: DoorSide
     offset: int = Field(ge=0, le=40)
     width: int | None = Field(default=None, ge=1, le=8)
+    inset: int = Field(default=0, ge=0, le=40)  # how far the wall sits in from that side (cut-out rooms)
 
     @model_serializer
     def _serialize(self) -> dict:
         out: dict = {"side": self.side, "offset": self.offset}
         if self.width is not None:
             out["width"] = self.width
+        if self.inset:
+            out["inset"] = self.inset
         return out
+
+
+class RoomCut(BaseModel):
+    """A piece cut out of a room's rectangle (room-relative), to make L, U and other shapes."""
+
+    x: int = Field(ge=0, le=39)
+    y: int = Field(ge=0, le=39)
+    w: int = Field(ge=1, le=40)
+    h: int = Field(ge=1, le=40)
+
+
+class WallGap(BaseModel):
+    offset: int = Field(ge=0, le=39)
+    width: int = Field(ge=1, le=8)
+    door: bool = True  # False = a plain open gap
+
+
+class RoomWall(BaseModel):
+    """A straight partition inside a room, on a grid line: `h` runs left-right from (x, y), `v` top-bottom."""
+
+    x: int = Field(ge=0, le=40)
+    y: int = Field(ge=0, le=40)
+    dir: Literal["h", "v"]
+    len: int = Field(ge=1, le=40)
+    gap: WallGap | None = None
 
 
 class PlanSlotIn(BaseModel):
@@ -236,6 +264,8 @@ class PlanSlotIn(BaseModel):
     door_side: DoorSide | None = None
     door_offset: int | None = Field(default=None, ge=0, le=40)
     doors: list[RoomDoor] | None = Field(default=None, max_length=16)
+    cuts: list[RoomCut] | None = Field(default=None, max_length=12)  # None = keep what is saved
+    walls: list[RoomWall] | None = Field(default=None, max_length=12)  # None = keep what is saved
 
 
 class ContainerSlotIn(BaseModel):
@@ -374,6 +404,8 @@ class LocationOut(BaseModel):
     door_side: str | None = None
     door_offset: int | None = None
     doors: list[RoomDoor] = Field(default_factory=list)
+    cuts: list[RoomCut] = Field(default_factory=list)
+    walls: list[RoomWall] = Field(default_factory=list)
     has_photo: bool
     photo_url: str | None
     thumb_url: str | None

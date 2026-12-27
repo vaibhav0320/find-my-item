@@ -8,6 +8,7 @@ from ..schemas import ItemOut, LocationDetail, LocationOut, PhotoOut, RoomDoor
 from .modelfiles import model_ref
 from .photos import version
 from .qr import scan_url
+from .shapes import load_list
 from .tree import descendant_ids, path_for
 
 
@@ -21,6 +22,7 @@ def parse_room_doors(loc: Location) -> list[RoomDoor]:
                         side=d["side"],
                         offset=int(d["offset"]),
                         width=(int(d["width"]) if d.get("width") is not None else None),
+                        inset=int(d.get("inset") or 0),
                     )
                     for d in raw
                 ]
@@ -78,6 +80,8 @@ def _location_fields(session: Session, loc: Location) -> dict:
         door_side=loc.door_side,
         door_offset=loc.door_offset,
         doors=parse_room_doors(loc),
+        cuts=load_list(loc.cuts_json),
+        walls=load_list(loc.walls_json),
         has_photo=bool(loc.photo_path),
         photo_url=(
             f"/api/locations/{loc.id}/photo?v={version(loc.photo_path)}" if loc.photo_path else None

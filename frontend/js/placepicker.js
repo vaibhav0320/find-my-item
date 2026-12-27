@@ -1,8 +1,8 @@
 // "Choose a place" control: a list of every place PLUS (when the camera is usable) a button
 // that scans a place label. Used by the bulk add / bulk move screens.
-import { api } from "./api.js?v=24";
-import { button, h } from "./ui.js?v=24";
-import { cameraProblem, createScanner, parsePlaceToken, secureButtons } from "./scanner.js?v=24";
+import { api } from "./api.js?v=26";
+import { button, h } from "./ui.js?v=26";
+import { cameraProblem, createScanner, parsePlaceToken, secureButtons } from "./scanner.js?v=26";
 
 let activeScanner = null; // only one camera view may be open at a time
 

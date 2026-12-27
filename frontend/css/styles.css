@@ -1334,12 +1334,12 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   display: block; width: 100%; height: 100%;
 }
 .iso-room-floor, .plan-iso-svg .plan-cab-link, .plan-iso-svg .plan-cab, .plan-iso-svg .plan-stairs { cursor: pointer; }
-.iso-room-floor:hover polygon:first-child,
+.iso-room-floor:hover path:first-child,
 .plan-iso-svg .plan-cab-link:hover .plan-cab,
 .plan-iso-svg .plan-stairs:hover { filter: brightness(1.07); }
 .plan-room-ground:focus-visible,
 .plan-iso-svg .plan-cab-link:focus-visible { outline: none; }
-.plan-room-ground:focus-visible polygon:first-child { stroke: var(--accent); stroke-width: 2.2; }
+.plan-room-ground:focus-visible path:first-child { stroke: var(--accent); stroke-width: 2.2; }
 .plan-iso-svg .plan-cab-link:focus-visible .plan-cab { filter: brightness(1.12); }
 .plan-iso-svg .plan-cab.here { animation: iso-cab-pulse 1.5s ease-in-out infinite; }
 @keyframes iso-cab-pulse { 50% { filter: brightness(1.16); } }
@@ -1481,6 +1481,40 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
 .plan-resize { right: -0.85rem; bottom: -0.85rem; width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-size: 1.1rem; }
 .plan-door-handle { min-width: 2.5rem; height: 2.2rem; padding: 0 0.45rem; transform: translate(-50%, -50%); border-radius: 999px; background: var(--surface); color: var(--fg); font-size: 0.75rem; white-space: nowrap; }
 .plan-door-handle.active-door { background: var(--accent); color: var(--accent-fg); z-index: 6; }
+
+/* rooms that are not plain squares: cut-outs, walls and rooms inside rooms (map.html) */
+.plan-rooms-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.plan-rooms-layer .plan-room { pointer-events: auto; }
+.plan-shape-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.plan-shape-outline { fill: none; stroke: none; }
+.plan-shape-wall { stroke: var(--fg); stroke-width: 0.2rem; }
+.plan-flat .plan-room.shaped,
+.plan-flat .plan-room.shaped.selected,
+.plan-flat .plan-room.shaped.conflict { border-color: transparent; background: transparent; box-shadow: none; pointer-events: none; }
+.plan-room.shaped .plan-shape-outline { fill: var(--surface); stroke: var(--fg); stroke-width: 0.24rem; pointer-events: visiblePainted; }
+.plan-room.shaped.selected .plan-shape-outline { stroke: var(--accent); stroke-width: 0.34rem; }
+.plan-room.shaped.conflict .plan-shape-outline { fill: var(--danger-soft); stroke: var(--danger); stroke-dasharray: 6 4; }
+.plan-room.shaped .plan-room-inner { position: relative; pointer-events: auto; }
+.plan.plan-room-zoom.shaped { border-color: transparent; }
+.plan.plan-room-zoom.shaped .plan-zoom-shape { z-index: 2; }
+.plan.plan-room-zoom.shaped .plan-zoom-shape .plan-shape-outline { stroke: var(--fg); stroke-width: 0.28rem; }
+.plan-cut, .plan-inner-room {
+  position: absolute; z-index: 1; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  text-align: center; font-size: 0.75rem; font-weight: 800; overflow: hidden;
+}
+.plan-cut { background: var(--bg); border: 0.12rem dashed var(--muted); color: var(--muted); cursor: grab; touch-action: none; }
+.plan-cut.selected { border: 0.2rem solid var(--accent); color: var(--accent); }
+.plan-inner-room { background: var(--surface-2); border: 0.22rem solid var(--fg); color: var(--fg); pointer-events: none; }
+.plan-wall { position: absolute; z-index: 4; background: var(--fg); cursor: grab; touch-action: none; }
+.plan-wall::before { content: ""; position: absolute; inset: -0.6rem; }
+.plan-wall.flat { height: 0.4rem; transform: translateY(-50%); }
+.plan-wall.upright { width: 0.4rem; transform: translateX(-50%); }
+.plan-wall.selected { background: var(--accent); z-index: 5; }
+.plan-wall-gap { position: absolute; background: var(--surface); pointer-events: none; }
+.plan-wall.flat .plan-wall-gap { top: 0; bottom: 0; }
+.plan-wall.upright .plan-wall-gap { left: 0; right: 0; }
+.plan-wall-gap.with-door { background: var(--accent-soft); border: 0.1rem dashed var(--accent); box-sizing: border-box; }
+.plan-resize.free { right: auto; bottom: auto; transform: translate(-50%, -50%); z-index: 6; }
 
 /* dedicated map.html editor cards & dimension inputs */
 .map-floors-card, .map-canvas-card, .map-inspector, .map-unplaced-card, .map-add-furn-form {

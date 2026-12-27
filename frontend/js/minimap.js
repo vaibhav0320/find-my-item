@@ -3,10 +3,14 @@
 // - When Unlocked, drag left/right on the 3D map (or use ↺ 45° / ↻ 45° / Reset buttons) to rotate smoothly through 360°.
 // - Front-facing walls automatically lower as cutaway walls so shelves, tables, sofas, beds, and doors on all 4 walls are visible.
 // - Tap any room floor or 3D furniture/shelf/cabinet to open that place; tap any stairs to jump to the connected floor.
-import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=24";
-import { button, fill, h, icon } from "./ui.js?v=24";
-import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=24";
-import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=24";
+import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=26";
+import { button, fill, h, icon } from "./ui.js?v=26";
+import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=26";
+import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=26";
+import {
+  area, compatible, coversCell, doorLine, doorStep, floorTest, hasCell, insetLoop, largestRect, outlineLoops,
+  rectOnFloor, wallCrosses, wallRuns, wallsOf,
+} from "./shapes.js?v=26";
 
 export const MIN_ZOOM = 1;
 export const ZOOM_STEP = 0.25;
@@ -144,14 +148,22 @@ export const doorSpanFor = (door, wallLen) => {
   return doorWidthForWall(maxW);
 };
 
+// The piece of wall a door sits on (see wallRuns in shapes.js); null if there is none there.
+export const doorRun = (e, door, runs = wallRuns(e)) =>
+  runs.find(
+    (r) =>
+      r.side === door.side && r.inset === (door.inset || 0) && door.offset >= r.start && door.offset < r.start + r.len,
+  ) || null;
+
+export const doorRunLen = (e, door) => doorRun(e, door)?.len ?? wallLength(e, door.side);
+
 function spansOverlap(offA, lenA, offB, lenB) {
   return offA < offB + lenB && offB < offA + lenA;
 }
 
-function validOffsetsOnWall(wLen, dLen, existingSpans) {
-  const max = Math.max(0, wLen - dLen);
+function validOffsetsOnRun(run, dLen, existingSpans) {
   const out = [];
-  for (let off = 0; off <= max; off++) {
+  for (let off = run.start; off <= run.start + run.len - dLen; off++) {
     if (!existingSpans.some((sp) => spansOverlap(off, dLen, sp.offset, sp.len))) out.push(off);
   }
   return out;
@@ -171,8 +183,23 @@ function evenSpanOffsets(wLen, lengths) {
   return out;
 }
 
-// Normalize a room's doors array so every door fits its wall (honoring optional custom width) and none overlap.
+const nearestTo = (values, wanted) =>
+  values.reduce((best, cur) => (Math.abs(cur - wanted) < Math.abs(best - wanted) ? cur : best), values[0]);
+
+const middleOf = (run, len) => run.start + Math.floor(Math.max(0, run.len - len) / 2);
+
+function makeDoor(side, inset, offset, width) {
+  const door = { side, offset };
+  if (width !== null && width !== undefined) door.width = width;
+  if (inset) door.inset = inset;
+  return door;
+}
+
+const withDoors = (e, doors) => ({ ...e, doors, door_side: doors[0].side, door_offset: doors[0].offset });
+
+// Normalize a room's doors so every door sits on a real wall (honoring optional custom width) and none overlap.
 export function fixDoor(e) {
+  const runs = wallRuns(e);
   const rawList =
     Array.isArray(e.doors) && e.doors.length
       ? e.doors
@@ -181,80 +208,62 @@ export function fixDoor(e) {
   const cleaned = rawList.map((d) => ({
     side: SIDES.some((s) => s.key === d?.side) ? d.side : "S",
     offset: Number.isInteger(d?.offset) ? d.offset : null,
+    inset: Number.isInteger(d?.inset) && d.inset > 0 ? d.inset : 0,
     width: Number.isInteger(d?.width) && d.width >= 1 ? clamp(d.width, 1, 8) : null,
   }));
 
-  const placedBySide = { N: [], E: [], S: [], W: [] };
+  const spans = new Map(runs.map((r) => [r, []])); // run -> [{ offset, len, door }]
   const result = [];
-  const overflow = [];
+  const preference = ["S", "E", "N", "W"];
 
   for (const d of cleaned) {
-    const wLen = wallLength(e, d.side);
-    const dLen = doorSpanFor(d, wLen);
-    const max = Math.max(0, wLen - dLen);
-    const wanted = d.offset !== null ? clamp(d.offset, 0, max) : Math.floor(max / 2);
-    const valid = validOffsetsOnWall(wLen, dLen, placedBySide[d.side]);
-    const outDoor = (side, offset, len) =>
-      d.width !== null ? { side, offset, width: len } : { side, offset };
+    const away = (r) => (d.offset === null ? 0 : Math.max(0, r.start - d.offset, d.offset - (r.start + r.len - 1)));
+    const same = runs.filter((r) => r.side === d.side && r.inset === d.inset).sort((a, b) => away(a) - away(b));
+    const facing = runs
+      .filter((r) => r.side === d.side && r.inset !== d.inset)
+      .sort((a, b) => Math.abs(a.inset - d.inset) - Math.abs(b.inset - d.inset) || b.len - a.len);
+    const rest = runs
+      .filter((r) => r.side !== d.side)
+      .sort((a, b) => preference.indexOf(a.side) - preference.indexOf(b.side) || a.inset - b.inset || b.len - a.len);
 
-    if (valid.length) {
-      const chosen = valid.reduce((best, cur) => (Math.abs(cur - wanted) < Math.abs(best - wanted) ? cur : best), valid[0]);
-      placedBySide[d.side].push({ offset: chosen, len: dLen });
-      result.push(outDoor(d.side, chosen, dLen));
-    } else {
-      const lengthsHere = [...placedBySide[d.side].map((sp) => sp.len), dLen];
-      if (lengthsHere.reduce((s, n) => s + n, 0) <= wLen) {
-        const repacked = evenSpanOffsets(wLen, lengthsHere);
-        placedBySide[d.side] = lengthsHere.map((len, idx) => ({ offset: repacked[idx], len }));
-        let idx = 0;
-        for (const item of result) {
-          if (item.side === d.side) item.offset = repacked[idx++];
-        }
-        result.push(outDoor(d.side, repacked[idx], dLen));
-      } else {
-        overflow.push(d);
+    for (const run of [...same, ...facing, ...rest]) {
+      const here = spans.get(run);
+      const dLen = doorSpanFor(d, run.len);
+      const wanted =
+        same.includes(run) && d.offset !== null ? clamp(d.offset, run.start, run.start + run.len - dLen) : middleOf(run, dLen);
+      const valid = validOffsetsOnRun(run, dLen, here);
+      let offset = valid.length ? nearestTo(valid, wanted) : null;
+      // no free stretch on its own wall, but the wall is long enough: space the doors out evenly
+      if (offset === null && same.includes(run) && here.reduce((s, sp) => s + sp.len, 0) + dLen <= run.len) {
+        const repacked = evenSpanOffsets(run.len, [...here.map((sp) => sp.len), dLen]).map((o) => o + run.start);
+        here.forEach((sp, i) => {
+          sp.offset = repacked[i];
+          sp.door.offset = repacked[i];
+        });
+        offset = repacked[here.length];
       }
+      if (offset === null) continue;
+      const door = makeDoor(run.side, run.inset, offset, d.width !== null ? dLen : null);
+      here.push({ offset, len: dLen, door });
+      result.push(door);
+      break;
     }
   }
 
-  for (const extra of overflow) {
-    for (const candidate of ["S", "E", "N", "W"]) {
-      const wLen = wallLength(e, candidate);
-      const dLen = doorSpanFor(extra, wLen);
-      const valid = validOffsetsOnWall(wLen, dLen, placedBySide[candidate]);
-      if (valid.length) {
-        const mid = Math.floor((wLen - dLen) / 2);
-        const chosen = valid.reduce((best, cur) => (Math.abs(cur - mid) < Math.abs(best - mid) ? cur : best), valid[0]);
-        placedBySide[candidate].push({ offset: chosen, len: dLen });
-        result.push(extra.width !== null ? { side: candidate, offset: chosen, width: dLen } : { side: candidate, offset: chosen });
-        break;
-      }
-    }
+  if (!result.length && runs.length) {
+    const run = [...runs].sort((a, b) => preference.indexOf(a.side) - preference.indexOf(b.side) || b.len - a.len)[0];
+    result.push(makeDoor(run.side, run.inset, middleOf(run, doorWidthForWall(run.len)), null));
   }
 
-  if (!result.length) {
-    const wLen = wallLength(e, "S");
-    const dLen = doorWidthForWall(wLen);
-    result.push({ side: "S", offset: Math.floor(Math.max(0, wLen - dLen) / 2) });
-  }
-
-  return {
-    ...e,
-    doors: result,
-    door_side: result[0].side,
-    door_offset: result[0].offset,
-  };
+  return withDoors(e, result);
 }
 
 export function doorCenterFor(e, door) {
-  const side = door?.side || "S";
-  const dLen = doorSpanFor(door, wallLength(e, side));
-  const offset = door?.offset ?? 0;
-  const half = dLen / 2;
-  if (side === "N") return { x: e.x + offset + half, y: e.y, len: dLen };
-  if (side === "S") return { x: e.x + offset + half, y: e.y + e.h, len: dLen };
-  if (side === "W") return { x: e.x, y: e.y + offset + half, len: dLen };
-  return { x: e.x + e.w, y: e.y + offset + half, len: dLen };
+  const len = doorSpanFor(door, doorRunLen(e, { ...door, side: door?.side || "S" }));
+  const at = doorLine(e, door);
+  return at.horizontal
+    ? { x: at.from + len / 2, y: at.line, len }
+    : { x: at.line, y: at.from + len / 2, len };
 }
 
 export function doorCenter(e) {
@@ -262,119 +271,122 @@ export function doorCenter(e) {
   return doorCenterFor(e, first);
 }
 
+// The other doors already standing on one piece of wall.
+const othersOnRun = (cur, doorIdx, run, runs) =>
+  cur.doors
+    .filter((d, i) => i !== doorIdx && doorRun(cur, d, runs) === run)
+    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, run.len) }));
+
+// Move one door onto a given piece of wall (spacing its neighbours out if needed); null if it cannot fit.
+function placeDoorOnRun(cur, doorIdx, run, runs) {
+  const target = cur.doors[doorIdx];
+  const dLen = doorSpanFor(target, run.len);
+  const others = othersOnRun(cur, doorIdx, run, runs);
+  if (others.reduce((s, sp) => s + sp.len, 0) + dLen > run.len) return null;
+  const width = target.width !== undefined ? dLen : null;
+  const nextDoors = cur.doors.map((d) => ({ ...d }));
+  const valid = validOffsetsOnRun(run, dLen, others);
+  if (valid.length) {
+    nextDoors[doorIdx] = makeDoor(run.side, run.inset, nearestTo(valid, middleOf(run, dLen)), width);
+  } else {
+    const group = nextDoors.map((d, i) => (i === doorIdx || doorRun(cur, d, runs) === run ? i : -1)).filter((i) => i >= 0);
+    const lengths = group.map((i) => doorSpanFor(i === doorIdx ? target : nextDoors[i], run.len));
+    const repacked = evenSpanOffsets(run.len, lengths);
+    group.forEach((gi, k) => {
+      const orig = gi === doorIdx ? target : nextDoors[gi];
+      nextDoors[gi] = makeDoor(run.side, run.inset, run.start + repacked[k], orig.width !== undefined ? lengths[k] : null);
+    });
+  }
+  return fixDoor({ ...cur, doors: nextDoors });
+}
+
 export function addDoorToRoom(e) {
   const cur = fixDoor(e);
   if (cur.doors.length >= 16) return null;
+  const runs = wallRuns(cur);
   const counts = { N: 0, E: 0, S: 0, W: 0 };
   for (const d of cur.doors) counts[d.side] = (counts[d.side] || 0) + 1;
-  const orderedSides = ["S", "E", "N", "W"].sort((a, b) => counts[a] - counts[b]);
+  const order = ["S", "E", "N", "W"].sort((a, b) => counts[a] - counts[b]);
+  const ordered = [...runs].sort((a, b) => order.indexOf(a.side) - order.indexOf(b.side) || b.len - a.len);
 
-  for (const side of orderedSides) {
-    const wLen = wallLength(cur, side);
-    const usedLen = cur.doors.filter((d) => d.side === side).reduce((s, d) => s + doorSpanFor(d, wLen), 0);
-    const dLen = doorWidthForWall(wLen);
-    if (usedLen + dLen <= wLen) {
-      const next = fixDoor({ ...cur, doors: [...cur.doors, { side, offset: null }] });
-      if (next.doors.length > cur.doors.length) return next;
-    }
+  for (const run of ordered) {
+    const used = othersOnRun(cur, -1, run, runs).reduce((s, sp) => s + sp.len, 0);
+    if (used + doorWidthForWall(run.len) > run.len) continue;
+    const next = fixDoor({ ...cur, doors: [...cur.doors, { side: run.side, inset: run.inset, offset: null }] });
+    if (next.doors.length > cur.doors.length) return next;
   }
   return null;
 }
 
+// Put a door on the longest wall facing `side` that has room for it.
 export function setDoorWall(e, doorIdx, side) {
   const cur = fixDoor(e);
   if (doorIdx < 0 || doorIdx >= cur.doors.length) return null;
-  const target = cur.doors[doorIdx];
-  const wLen = wallLength(cur, side);
-  const dLen = doorSpanFor(target, wLen);
-  const othersOnSide = cur.doors
-    .filter((d, i) => i !== doorIdx && d.side === side)
-    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
-  const totalNeeded = othersOnSide.reduce((s, sp) => s + sp.len, 0) + dLen;
-  if (totalNeeded > wLen) return null;
-
-  const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
-  const nextDoors = cur.doors.map((d) => ({ ...d }));
-  const makeDoor = (offset) => (target.width !== undefined ? { side, offset, width: dLen } : { side, offset });
-  if (valid.length) {
-    const mid = Math.floor((wLen - dLen) / 2);
-    const chosen = valid.reduce((best, c) => (Math.abs(c - mid) < Math.abs(best - mid) ? c : best), valid[0]);
-    nextDoors[doorIdx] = makeDoor(chosen);
-  } else {
-    const groupIdxs = nextDoors.map((d, i) => (i === doorIdx || d.side === side ? i : -1)).filter((i) => i >= 0);
-    const lengths = groupIdxs.map((i) => doorSpanFor(i === doorIdx ? target : nextDoors[i], wLen));
-    const repacked = evenSpanOffsets(wLen, lengths);
-    groupIdxs.forEach((gi, k) => {
-      const orig = gi === doorIdx ? target : nextDoors[gi];
-      nextDoors[gi] = orig.width !== undefined ? { side, offset: repacked[k], width: lengths[k] } : { side, offset: repacked[k] };
-    });
+  const runs = wallRuns(cur);
+  const facing = runs.filter((r) => r.side === side).sort((a, b) => b.len - a.len || a.inset - b.inset);
+  for (const run of facing) {
+    const next = placeDoorOnRun(cur, doorIdx, run, runs);
+    if (next) return next;
   }
-  return fixDoor({ ...cur, doors: nextDoors });
+  return null;
+}
+
+// Step a door on to the next piece of wall (the button way to reach the inner walls of an odd-shaped room).
+export function moveDoorToNextWall(e, doorIdx) {
+  const cur = fixDoor(e);
+  const door = cur.doors[doorIdx];
+  if (!door) return null;
+  const runs = wallRuns(cur);
+  const at = runs.indexOf(doorRun(cur, door, runs));
+  for (let step = 1; step < runs.length; step++) {
+    const next = placeDoorOnRun(cur, doorIdx, runs[(at + step) % runs.length], runs);
+    if (next) return next;
+  }
+  return null;
 }
 
 export function setDoorWidth(e, doorIdx, wantedWidth) {
   const cur = fixDoor(e);
   const door = cur.doors[doorIdx];
   if (!door) return null;
-  const wLen = wallLength(cur, door.side);
-  const dLen = clamp(Math.round(Number(wantedWidth) || DOOR), 1, Math.max(1, wLen));
-  const othersOnSide = cur.doors
-    .filter((d, i) => i !== doorIdx && d.side === door.side)
-    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
-  if (othersOnSide.reduce((s, sp) => s + sp.len, 0) + dLen > wLen) return null;
+  const runs = wallRuns(cur);
+  const run = doorRun(cur, door, runs);
+  if (!run) return null;
+  const dLen = clamp(Math.round(Number(wantedWidth) || DOOR), 1, run.len);
+  if (othersOnRun(cur, doorIdx, run, runs).reduce((s, sp) => s + sp.len, 0) + dLen > run.len) return null;
   const nextDoors = cur.doors.map((d, i) =>
-    i === doorIdx
-      ? dLen === doorWidthForWall(wLen)
-        ? { side: d.side, offset: d.offset }
-        : { side: d.side, offset: d.offset, width: dLen }
-      : { ...d },
+    i === doorIdx ? makeDoor(d.side, d.inset, d.offset, dLen === doorWidthForWall(run.len) ? null : dLen) : { ...d },
   );
   return fixDoor({ ...cur, doors: nextDoors });
 }
 
-export function dragDoorTo(e, doorIdx, side, rawOffset) {
+// Drag a door to a wall `run`; `rawOffset` is where along that side of the room the door should start.
+export function dragDoorTo(e, doorIdx, run, rawOffset) {
   const cur = fixDoor(e);
   if (doorIdx < 0 || doorIdx >= cur.doors.length) return cur;
   const target = cur.doors[doorIdx];
-  const wLen = wallLength(cur, side);
-  const dLen = doorSpanFor(target, wLen);
-  const othersOnSide = cur.doors
-    .filter((d, i) => i !== doorIdx && d.side === side)
-    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
-  const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
+  const runs = wallRuns(cur);
+  const own = runs.find((r) => r.side === run.side && r.inset === run.inset && r.start === run.start);
+  if (!own) return cur;
+  const dLen = doorSpanFor(target, own.len);
+  const valid = validOffsetsOnRun(own, dLen, othersOnRun(cur, doorIdx, own, runs));
   if (!valid.length) return cur;
-  const wanted = clamp(rawOffset, 0, Math.max(0, wLen - dLen));
-  const chosen = valid.reduce((best, c) => (Math.abs(c - wanted) < Math.abs(best - wanted) ? c : best), valid[0]);
-  const updated = target.width !== undefined ? { side, offset: chosen, width: dLen } : { side, offset: chosen };
-  const nextDoors = cur.doors.map((d, i) => (i === doorIdx ? updated : { ...d }));
-  return {
-    ...cur,
-    doors: nextDoors,
-    door_side: nextDoors[0].side,
-    door_offset: nextDoors[0].offset,
-  };
+  const chosen = nearestTo(valid, clamp(rawOffset, own.start, own.start + own.len - dLen));
+  const updated = makeDoor(own.side, own.inset, chosen, target.width !== undefined ? dLen : null);
+  return withDoors(cur, cur.doors.map((d, i) => (i === doorIdx ? updated : { ...d })));
 }
 
 export function slideDoorAlongWall(e, doorIdx, delta) {
   const cur = fixDoor(e);
   const door = cur.doors[doorIdx];
   if (!door) return cur;
-  const wLen = wallLength(cur, door.side);
-  const dLen = doorSpanFor(door, wLen);
-  const othersOnSide = cur.doors
-    .filter((d, i) => i !== doorIdx && d.side === door.side)
-    .map((d) => ({ offset: d.offset, len: doorSpanFor(d, wLen) }));
-  const valid = validOffsetsOnWall(wLen, dLen, othersOnSide);
-  const step = delta < 0 ? -1 : 1;
-  const candidates = step < 0 ? valid.filter((v) => v < door.offset).reverse() : valid.filter((v) => v > door.offset);
+  const runs = wallRuns(cur);
+  const run = doorRun(cur, door, runs);
+  if (!run) return cur;
+  const valid = validOffsetsOnRun(run, doorSpanFor(door, run.len), othersOnRun(cur, doorIdx, run, runs));
+  const candidates = delta < 0 ? valid.filter((v) => v < door.offset).reverse() : valid.filter((v) => v > door.offset);
   if (!candidates.length) return cur;
-  const nextDoors = cur.doors.map((d, i) => (i === doorIdx ? { ...d, offset: candidates[0] } : { ...d }));
-  return {
-    ...cur,
-    doors: nextDoors,
-    door_side: nextDoors[0].side,
-    door_offset: nextDoors[0].offset,
-  };
+  return withDoors(cur, cur.doors.map((d, i) => (i === doorIdx ? { ...d, offset: candidates[0] } : { ...d })));
 }
 
 export const stairDims = (rot = 0) =>
@@ -430,22 +442,35 @@ export function defaultItemSize(loc, roomW = 8, roomH = 6) {
 }
 
 // Compute room-relative slots { x, y, w, h, rot, auto } for direct children of one room.
-export function computeRoomInteriorLayout(roomEntry, children, stairsOnFloor = [], { ignoreUnplaced = false } = {}) {
+export function computeRoomInteriorLayout(roomEntry, children, stairsOnFloor = [], { ignoreUnplaced = false, others = [] } = {}) {
   const out = new Map();
   if (!roomEntry || !children?.length) return out;
   const rw = roomEntry.w;
   const rh = roomEntry.h;
+  // cut-out pieces and rooms inside this one are not floor; partitions cannot run through furniture
+  const onFloor = floorTest(roomEntry, others);
+  const walls = wallsOf(roomEntry);
+  const stands = (r) => rectOnFloor(r, onFloor) && !wallCrosses(walls, r);
+  const isFloor = (x, y) => x >= 0 && y >= 0 && x < rw && y < rh && onFloor(x, y);
+  const wallAlong = (r, side) => {
+    const across = side === "N" || side === "S";
+    for (let i = 0; i < (across ? r.w : r.h); i++) {
+      if (side === "N" && !isFloor(r.x + i, r.y - 1)) return true;
+      if (side === "S" && !isFloor(r.x + i, r.y + r.h)) return true;
+      if (side === "W" && !isFloor(r.x - 1, r.y + i)) return true;
+      if (side === "E" && !isFloor(r.x + r.w, r.y + i)) return true;
+    }
+    return walls.some((w) =>
+      across
+        ? w.dir === "h" && w.y === (side === "N" ? r.y : r.y + r.h) && w.x < r.x + r.w && w.x + w.len > r.x
+        : w.dir === "v" && w.x === (side === "W" ? r.x : r.x + r.w) && w.y < r.y + r.h && w.y + w.len > r.y,
+    );
+  };
 
   // Mark cells near doorways or staircases so auto-placed furniture avoids blocking doors/stairs
   const doorKeepout = [];
   const doors = roomEntry.doors?.length ? roomEntry.doors : [{ side: roomEntry.door_side || "S", offset: roomEntry.door_offset || 0 }];
-  for (const d of doors) {
-    const dLen = doorSpanFor(d, wallLength(roomEntry, d.side));
-    if (d.side === "N") doorKeepout.push({ x: d.offset, y: 0, w: dLen, h: 1 });
-    else if (d.side === "S") doorKeepout.push({ x: d.offset, y: Math.max(0, rh - 1), w: dLen, h: 1 });
-    else if (d.side === "W") doorKeepout.push({ x: 0, y: d.offset, w: 1, h: dLen });
-    else doorKeepout.push({ x: Math.max(0, rw - 1), y: d.offset, w: 1, h: dLen });
-  }
+  for (const d of doors) doorKeepout.push(doorStep(roomEntry, d, doorSpanFor(d, doorRunLen(roomEntry, d))));
   const stairKeepout = stairsOnFloor
     .map((st) => stairEntryKeepoutRect(st))
     .filter((kr) => kr && overlaps({ x: roomEntry.x, y: roomEntry.y, w: rw, h: rh }, kr))
@@ -470,7 +495,8 @@ export function computeRoomInteriorLayout(roomEntry, children, stairsOnFloor = [
       c.plan_x >= 0 &&
       c.plan_y >= 0 &&
       c.plan_x + c.plan_w <= rw &&
-      c.plan_y + c.plan_h <= rh;
+      c.plan_y + c.plan_h <= rh &&
+      stands({ x: c.plan_x, y: c.plan_y, w: c.plan_w, h: c.plan_h });
 
     if (hasSaved && !takenByTier[tier].some((t) => overlaps(t, { x: c.plan_x, y: c.plan_y, w: c.plan_w, h: c.plan_h }))) {
       const slot = { x: c.plan_x, y: c.plan_y, w: c.plan_w, h: c.plan_h, rot, auto: false };
@@ -497,9 +523,10 @@ export function computeRoomInteriorLayout(roomEntry, children, stairsOnFloor = [
         if (cw < 1 || ch < 1 || cw > rw || ch > rh) continue;
         for (let y = 0; y + ch <= rh; y++) {
           for (let x = 0; x + cw <= rw; x++) {
-            if (tier === "Loft" && y !== 0 && x !== 0) continue;
-            if (tier === "Wall" && x !== 0 && y !== 0 && x + cw !== rw && y + ch !== rh) continue;
             const rect = { x, y, w: cw, h: ch };
+            if (!stands(rect)) continue;
+            if (tier === "Loft" && !wallAlong(rect, "N") && !wallAlong(rect, "W")) continue;
+            if (tier === "Wall" && !["N", "E", "S", "W"].some((side) => wallAlong(rect, side))) continue;
             if (takenByTier[tier].some((t) => overlaps(t, rect))) continue;
             if (stairKeepout.some((st) => overlaps(st, rect))) continue;
             if (avoidDoors && tier !== "Loft" && doorKeepout.some((dk) => overlaps(dk, rect))) continue;
@@ -563,12 +590,12 @@ export function targetFloorForStair(floors, currentFloorId, direction) {
 // Compute wall units where stairs cross or connect through walls (honoring 0°/90°/180°/270° stair rotation).
 export function computeStairWallGaps(here, plan, stairsList) {
   const grid = Array.from({ length: GRID_W }, () => Array(GRID_H).fill(null));
-  for (const room of here) {
+  const bySize = here.filter((room) => plan.get(room.id)).sort((a, b) => area(plan.get(b.id)) - area(plan.get(a.id)));
+  for (const room of bySize) {
     const e = plan.get(room.id);
-    if (!e) continue;
     for (let gx = e.x; gx < e.x + e.w; gx++) {
       for (let gy = e.y; gy < e.y + e.h; gy++) {
-        if (gx >= 0 && gx < GRID_W && gy >= 0 && gy < GRID_H) grid[gx][gy] = room;
+        if (gx >= 0 && gx < GRID_W && gy >= 0 && gy < GRID_H && coversCell(e, gx, gy)) grid[gx][gy] = room;
       }
     }
   }
@@ -656,13 +683,15 @@ export function computeLayout(rooms, defaultFloorId, { ignoreUnplaced = false } 
     const loose = [];
     for (const r of [...list].sort((a, b) => a.id - b.id)) {
       const rect = { x: r.plan_x, y: r.plan_y, w: r.plan_w, h: r.plan_h };
-      if (!ignoreUnplaced && validRect(rect) && !taken.some((t) => overlaps(t, rect))) {
-        taken.push(rect);
+      const shaped = { ...rect, cuts: r.cuts || [], walls: r.walls || [] };
+      // rooms may sit inside one another, but not partly overlap
+      if (!ignoreUnplaced && validRect(rect) && taken.every((t) => compatible(t, shaped))) {
+        taken.push(shaped);
         plan.set(
           r.id,
           fixDoor({
             floor_id: fid,
-            ...rect,
+            ...shaped,
             doors: r.doors,
             door_side: r.door_side,
             door_offset: r.door_offset,
@@ -675,7 +704,7 @@ export function computeLayout(rooms, defaultFloorId, { ignoreUnplaced = false } 
     for (const r of loose) {
       const rect = findFreeSpot(taken, AUTO_SIZES) || { x: 0, y: 0, w: MIN_ROOM, h: MIN_ROOM };
       taken.push(rect);
-      plan.set(r.id, fixDoor({ floor_id: fid, ...rect }));
+      plan.set(r.id, fixDoor({ floor_id: fid, ...rect, cuts: [], walls: [] }));
     }
   }
   return plan;
@@ -1477,11 +1506,12 @@ export function computePinAnchor(focus, here, plan, childrenOf, stairsList = [])
   if (!focus?.roomId || !plan.has(focus.roomId)) return null;
   if (!here.some((r) => r.id === focus.roomId)) return null;
   const e = plan.get(focus.roomId);
+  const others = here.filter((r) => r.id !== focus.roomId).map((r) => plan.get(r.id));
 
   if (focus.cabinetId) {
     const cabs = childrenOf(focus.roomId);
     const cab = cabs.find((c) => c.id === focus.cabinetId);
-    const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList);
+    const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList, { others });
     const slot = interiorSlots.get(focus.cabinetId);
     if (cab && slot) {
       const worldRect = { x: e.x + slot.x, y: e.y + slot.y, w: slot.w, h: slot.h };
@@ -1496,9 +1526,10 @@ export function computePinAnchor(focus, here, plan, childrenOf, stairsList = [])
     }
   }
 
+  const open = largestRect(e.w, e.h, floorTest(e, others));
   return {
-    gx: e.x + e.w / 2,
-    gy: e.y + e.h / 2,
+    gx: e.x + open.x + open.w / 2,
+    gy: e.y + open.y + open.h / 2,
     baseZ: 0.06,
     tipZ: 0.96,
     onContainer: false,
@@ -1796,19 +1827,23 @@ export function homeMinimap({
     }
     const shDx = cam.cosA * 0.35 + cam.sinA * 0.1;
     const shDy = cam.cosA * 0.42 - cam.sinA * 0.1;
+    const othersOf = (room) => here.filter((r) => r.id !== room.id).map((r) => plan.get(r.id));
+    const floorTests = new Map(here.map((room) => [room.id, floorTest(plan.get(room.id), othersOf(room))]));
+    // one path for a room's outline; a room inside it (or a courtyard) is a hole
+    const outlinePath = (e, loops, dx, dy, z) =>
+      loops
+        .map((loop) => `M${loop.map(([x, y]) => cam.iso(e.x + x + dx, e.y + y + dy, z).join(",")).join("L")}Z`)
+        .join("");
+
     for (const room of here) {
       const e = plan.get(room.id);
       groundLayer.append(
-        poly(
-          [
-            cam.iso(e.x + shDx, e.y + shDy, 0),
-            cam.iso(e.x + e.w + shDx, e.y + shDy, 0),
-            cam.iso(e.x + e.w + shDx, e.y + e.h + shDy, 0),
-            cam.iso(e.x + shDx, e.y + e.h + shDy, 0),
-          ],
-          "var(--iso-shadow)",
-          { stroke: "none" },
-        ),
+        svgEl("path", {
+          d: outlinePath(e, outlineLoops(e.w, e.h, floorTests.get(room.id)), shDx, shDy, 0),
+          fill: "var(--iso-shadow)",
+          "fill-rule": "evenodd",
+          stroke: "none",
+        }),
       );
     }
 
@@ -1817,11 +1852,17 @@ export function homeMinimap({
     const sortedRooms = [...here].sort((ra, rb) => {
       const ea = plan.get(ra.id);
       const eb = plan.get(rb.id);
-      return cam.depth(ea.x + ea.w / 2, ea.y + ea.h / 2) - cam.depth(eb.x + eb.w / 2, eb.y + eb.h / 2);
+      return (
+        area(eb) - area(ea) ||
+        cam.depth(ea.x + ea.w / 2, ea.y + ea.h / 2) - cam.depth(eb.x + eb.w / 2, eb.y + eb.h / 2)
+      );
     });
 
     for (const room of sortedRooms) {
       const e = plan.get(room.id);
+      const onFloor = floorTests.get(room.id);
+      const loops = outlineLoops(e.w, e.h, onFloor);
+      const open = largestRect(e.w, e.h, onFloor);
       const isHere = focus.roomId === room.id;
       const fillVar = isHere ? "var(--iso-floor-here)" : "var(--iso-floor)";
       const rg = svgEl("a", {
@@ -1839,27 +1880,42 @@ export function homeMinimap({
       });
 
       rg.append(
-        poly(
-          [cam.iso(e.x, e.y, 0), cam.iso(e.x + e.w, e.y, 0), cam.iso(e.x + e.w, e.y + e.h, 0), cam.iso(e.x, e.y + e.h, 0)],
-          fillVar,
-        ),
+        svgEl("path", {
+          d: outlinePath(e, loops, 0, 0, 0),
+          fill: fillVar,
+          "fill-rule": "evenodd",
+          stroke: fillVar,
+          "stroke-width": "0.45",
+          "stroke-linejoin": "round",
+        }),
       );
-      for (let gx = e.x + 1; gx < e.x + e.w; gx++) {
-        const [x1, y1] = cam.iso(gx, e.y + 0.08, 0);
-        const [x2, y2] = cam.iso(gx, e.y + e.h - 0.08, 0);
-        rg.append(svgEl("line", { x1, y1, x2, y2, stroke: "var(--iso-plank)", "stroke-width": "0.6" }));
+      // floor boards: one line per grid column, broken where the floor is
+      for (let gx = 1; gx < e.w; gx++) {
+        for (let gy = 0; gy < e.h; gy++) {
+          if (!onFloor(gx - 1, gy) || !onFloor(gx, gy)) continue;
+          let end = gy + 1;
+          while (end < e.h && onFloor(gx - 1, end) && onFloor(gx, end)) end += 1;
+          const [x1, y1] = cam.iso(e.x + gx, e.y + gy + 0.08, 0);
+          const [x2, y2] = cam.iso(e.x + gx, e.y + end - 0.08, 0);
+          rg.append(svgEl("line", { x1, y1, x2, y2, stroke: "var(--iso-plank)", "stroke-width": "0.6" }));
+          gy = end;
+        }
       }
       if (isHere) {
-        const pad = 0.24;
         rg.append(
-          poly(
-            [cam.iso(e.x + pad, e.y + pad, 0), cam.iso(e.x + e.w - pad, e.y + pad, 0), cam.iso(e.x + e.w - pad, e.y + e.h - pad, 0), cam.iso(e.x + pad, e.y + e.h - pad, 0)],
-            "none",
-            { stroke: "var(--accent)", "stroke-width": "1.6" },
-          ),
+          svgEl("path", {
+            d: outlinePath(e, loops.map((loop) => insetLoop(loop, 0.24)), 0, 0, 0),
+            fill: "none",
+            stroke: "var(--accent)",
+            "stroke-width": "1.6",
+            "stroke-linejoin": "round",
+          }),
         );
       }
 
+      // the name sits on the largest open part of the room
+      const lbx = e.x + open.x;
+      const lby = e.y + open.y;
       const roomClipId = `iso-room-clip-${++clipSeq}`;
       const cPad = 0.14;
       defsLayer.append(
@@ -1868,19 +1924,19 @@ export function homeMinimap({
           { id: roomClipId },
           poly(
             [
-              cam.iso(e.x + cPad, e.y + cPad, 0),
-              cam.iso(e.x + e.w - cPad, e.y + cPad, 0),
-              cam.iso(e.x + e.w - cPad, e.y + e.h - cPad, 0),
-              cam.iso(e.x + cPad, e.y + e.h - cPad, 0),
+              cam.iso(lbx + cPad, lby + cPad, 0),
+              cam.iso(lbx + open.w - cPad, lby + cPad, 0),
+              cam.iso(lbx + open.w - cPad, lby + open.h - cPad, 0),
+              cam.iso(lbx + cPad, lby + open.h - cPad, 0),
             ],
             "#000",
           ),
         ),
       );
 
-      const [lx, ly] = cam.iso(e.x + e.w * 0.5, e.y + e.h * 0.5, 0.02);
-      const minDim = Math.min(e.w, e.h);
-      const maxTextW = (e.w + e.h) * ISO_X * 0.45;
+      const [lx, ly] = cam.iso(lbx + open.w * 0.5, lby + open.h * 0.5, 0.02);
+      const minDim = Math.min(open.w, open.h);
+      const maxTextW = (open.w + open.h) * ISO_X * 0.45;
       const baseSz = clamp(minDim * 1.65, 7.2, 11.6);
       const nameSz = Number(clamp(maxTextW / Math.max(5.2, room.name.length * 0.6), 6.8, baseSz).toFixed(1));
       const codeSz = Number((nameSz * 0.72).toFixed(1));
@@ -1950,10 +2006,11 @@ export function homeMinimap({
       const e = plan.get(room.id);
       const roomDoors = e.doors && e.doors.length ? e.doors : [{ side: e.door_side || "S", offset: e.door_offset || 0 }];
       for (const d of roomDoors) {
-        const dLen = doorSpanFor(d, wallLength(e, d.side));
-        if (d.side === "N" || d.side === "S") {
-          const gy = d.side === "N" ? e.y : e.y + e.h;
-          const gx0 = e.x + d.offset;
+        const dLen = doorSpanFor(d, doorRunLen(e, d));
+        const at = doorLine(e, d);
+        if (at.horizontal) {
+          const gy = at.line;
+          const gx0 = at.from;
           for (let k = 0; k < dLen; k++) doorUnitsH.add(`${gx0 + k},${gy}`);
           const dedupeKey = `H:${gy}:${gx0}:${dLen}`;
           if (seenDoorSpans.has(dedupeKey)) continue;
@@ -1974,8 +2031,8 @@ export function homeMinimap({
             depth: cam.depth(gx0 + dLen / 2, (y0 + y1) / 2, 0.5),
           });
         } else {
-          const gx = d.side === "W" ? e.x : e.x + e.w;
-          const gy0 = e.y + d.offset;
+          const gx = at.line;
+          const gy0 = at.from;
           for (let k = 0; k < dLen; k++) doorUnitsV.add(`${gx},${gy0 + k}`);
           const dedupeKey = `V:${gx}:${gy0}:${dLen}`;
           if (seenDoorSpans.has(dedupeKey)) continue;
@@ -2085,6 +2142,42 @@ export function homeMinimap({
       }
     }
 
+    // Partition walls inside rooms, one grid square at a time (with their door or open gap)
+    const partitionH = WALL_H * 0.78;
+    const pT = WALL_T * 0.42; // half thickness
+    for (const room of here) {
+      const e = plan.get(room.id);
+      for (const wall of wallsOf(e)) {
+        const flat = wall.dir === "h";
+        const gap = wall.gap;
+        for (let i = 0; i < wall.len; i++) {
+          if (gap && i >= gap.offset && i < gap.offset + gap.width) continue;
+          const gx = e.x + wall.x + (flat ? i : 0);
+          const gy = e.y + wall.y + (flat ? 0 : i);
+          // only where both sides are this room's floor (not across a cut-out or an inner room)
+          if (cellAt(gx, gy) !== room || cellAt(flat ? gx : gx - 1, flat ? gy - 1 : gy) !== room) continue;
+          const [x0, y0, x1, y1] = flat ? [gx, gy - pT, gx + 1, gy + pT] : [gx - pT, gy, gx + pT, gy + 1];
+          items3d.push({
+            depth: cam.depth((x0 + x1) / 2, (y0 + y1) / 2, partitionH / 2),
+            node: isoBox(cam, x0, y0, 0, x1, y1, partitionH, {
+              top: rimCol, south: inLight, north: inLight, east: inShade, west: inShade, cls: "iso-wall iso-partition",
+            }),
+          });
+        }
+        if (gap?.door) {
+          const gx = e.x + wall.x + (flat ? gap.offset : 0);
+          const gy = e.y + wall.y + (flat ? 0 : gap.offset);
+          const [x0, y0, x1, y1] = flat
+            ? [gx, gy - pT, gx + gap.width, gy + pT]
+            : [gx - pT, gy, gx + pT, gy + gap.width];
+          items3d.push({
+            depth: cam.depth((x0 + x1) / 2, (y0 + y1) / 2, 0.5),
+            node: buildIsoDoor(cam, flat ? "H" : "V", x0, y0, x1, y1, flat ? "N" : "W", false),
+          });
+        }
+      }
+    }
+
     for (const d of doorSpecs) {
       items3d.push({
         depth: d.depth,
@@ -2110,7 +2203,8 @@ export function homeMinimap({
         const free = [];
         for (let gx = e.x + 1; gx < e.x + e.w - 1; gx++) {
           const key = `${gx},${gy}`;
-          if (!cellAt(gx, outsideY) && unbrokenH.has(key) && !touchesStair(gx, gy)) free.push(gx);
+          const mine = cellAt(gx, side === "N" ? gy : gy - 1) === room;
+          if (mine && !cellAt(gx, outsideY) && unbrokenH.has(key) && !touchesStair(gx, gy)) free.push(gx);
           else if (free.length < 2) free.length = 0;
         }
         if (free.length >= 2) {
@@ -2127,7 +2221,8 @@ export function homeMinimap({
         const free = [];
         for (let gy = e.y + 1; gy < e.y + e.h - 1; gy++) {
           const key = `${gx},${gy}`;
-          if (!cellAt(outsideX, gy) && unbrokenV.has(key) && !touchesStair(gx, gy)) free.push(gy);
+          const mine = cellAt(side === "W" ? gx : gx - 1, gy) === room;
+          if (mine && !cellAt(outsideX, gy) && unbrokenV.has(key) && !touchesStair(gx, gy)) free.push(gy);
           else if (free.length < 2) free.length = 0;
         }
         if (free.length >= 2) {
@@ -2145,16 +2240,22 @@ export function homeMinimap({
       const cabs = childrenOf(room.id);
       if (!cabs.length) continue;
       const e = plan.get(room.id);
-      const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList);
+      const interiorSlots = computeRoomInteriorLayout(e, cabs, stairsList, { others: othersOf(room) });
+      const onFloor = floorTests.get(room.id);
 
       for (const cab of cabs) {
         const slot = interiorSlots.get(cab.id);
         if (!slot) continue;
         const margin = 0.12;
-        const padW = slot.x === 0 ? WALL_T + 0.05 : margin;
-        const padE = slot.x + slot.w === e.w ? WALL_T + 0.05 : margin;
-        const padN = slot.y === 0 ? WALL_T + 0.05 : margin;
-        const padS = slot.y + slot.h === e.h ? WALL_T + 0.05 : margin;
+        // stand clear of the wall on any side where the floor stops
+        const edge = (xs, ys) =>
+          xs.some((x) => ys.some((y) => x < 0 || y < 0 || x >= e.w || y >= e.h || !onFloor(x, y)));
+        const across = Array.from({ length: slot.w }, (_, i) => slot.x + i);
+        const down = Array.from({ length: slot.h }, (_, i) => slot.y + i);
+        const padW = edge([slot.x - 1], down) ? WALL_T + 0.05 : margin;
+        const padE = edge([slot.x + slot.w], down) ? WALL_T + 0.05 : margin;
+        const padN = edge(across, [slot.y - 1]) ? WALL_T + 0.05 : margin;
+        const padS = edge(across, [slot.y + slot.h]) ? WALL_T + 0.05 : margin;
         const x0 = e.x + slot.x + padW;
         const x1 = Math.max(x0 + 0.45, e.x + slot.x + slot.w - padE);
         const y0 = e.y + slot.y + padN;

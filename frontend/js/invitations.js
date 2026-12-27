@@ -1,8 +1,8 @@
 // Invitations to someone else's home: shown on the Home page until answered.
 // Nothing of the home is visible until the person accepts.
-import { api } from "./api.js?v=24";
-import { loadHomes, setActiveHomeId } from "./homes.js?v=24";
-import { button, confirmSheet, errorBox, fill, h } from "./ui.js?v=24";
+import { api } from "./api.js?v=26";
+import { loadHomes, setActiveHomeId } from "./homes.js?v=26";
+import { button, confirmSheet, errorBox, fill, h } from "./ui.js?v=26";
 
 const ROLE_WORDS = {
   admin: "an administrator",

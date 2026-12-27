@@ -70,6 +70,17 @@ def ensure_location_model_columns(bind) -> None:
                 conn.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_location_{name} ON location ({name})")
 
 
+def ensure_location_shape_columns(bind) -> None:
+    """`location`: cut-out pieces and partition walls of a room (both empty for plain rectangles)."""
+    have = _columns(bind, "location")
+    if not have:
+        return
+    with bind.begin() as conn:
+        for name in ("cuts_json", "walls_json"):
+            if name not in have:
+                conn.exec_driver_sql(f"ALTER TABLE location ADD COLUMN {name} VARCHAR")
+
+
 def _ensure_photo_home_column(bind) -> None:
     have = _columns(bind, "photo")
     if have and "home_id" not in have:
@@ -199,6 +210,7 @@ def upgrade(bind) -> None:
     ensure_user_columns(bind)
     ensure_member_columns(bind)
     ensure_location_model_columns(bind)
+    ensure_location_shape_columns(bind)
     _ensure_photo_home_column(bind)
     if "location" not in inspect(bind).get_table_names():
         return
