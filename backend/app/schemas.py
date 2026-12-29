@@ -278,6 +278,7 @@ class ContainerSlotIn(BaseModel):
     w: int | None = None
     h: int | None = None
     rot: ItemRotation = 0
+    height: int | None = Field(default=None, ge=50, le=200)  # percent of normal; None = keep what is saved
 
 
 class MapLayoutUpdate(BaseModel):
@@ -401,6 +402,7 @@ class LocationOut(BaseModel):
     plan_w: int | None = None
     plan_h: int | None = None
     plan_rot: int = 0
+    plan_height: int = 100
     door_side: str | None = None
     door_offset: int | None = None
     doors: list[RoomDoor] = Field(default_factory=list)

@@ -1091,7 +1091,6 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
 .minimap-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; flex-wrap: wrap; }
 .minimap-actions { display: flex; align-items: center; gap: 0.38rem; flex-wrap: wrap; }
 .minimap-zoom-btn[aria-pressed="true"],
-.minimap-lock-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .minimap-zoom-group {
   display: inline-flex; align-items: center; gap: 0.22rem;
 }
@@ -1107,8 +1106,6 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
 }
 .minimap-rotate-bar {
   display: flex; align-items: center; gap: 0.38rem; flex-wrap: wrap;
-  padding: 0.35rem 0.55rem; border-radius: 0.7rem;
-  background: var(--bg); border: 0.1rem dashed var(--accent);
 }
 .minimap-rotate-hint { font-size: 0.82rem; font-weight: 700; color: var(--muted); margin-left: auto; }
 .minimap-angle-readout { color: var(--fg); font-variant-numeric: tabular-nums; }
@@ -1132,7 +1129,6 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   cursor: grab;
 }
 .plan-iso-viewport.is-zoomed:active { cursor: grabbing; }
-.plan-iso-viewport.is-rotatable { cursor: grab; }
 
 /* the drawing: positions are percentages of the plan, so it scales to any phone width */
 .plan {
@@ -1144,12 +1140,9 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   overflow: hidden;
   box-shadow: inset 0 0.06rem 0 rgba(255, 255, 255, 0.25);
 }
-.plan.plan-iso.rotatable {
-  cursor: grab;
-  touch-action: pan-y;
-  border-color: var(--accent);
-}
-.plan.plan-iso.rotatable:active { cursor: grabbing; }
+/* drag sideways turns the map, up / down still scrolls; zoomed in, the viewport's own panning takes over */
+.plan.plan-iso:not(.zoomed) { cursor: grab; touch-action: pan-y; }
+.plan.plan-iso:not(.zoomed):active { cursor: grabbing; }
 .plan.plan-iso.zoomed {
   margin: 0; border: 0; border-radius: 0;
 }
@@ -1830,7 +1823,7 @@ dl.facts dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   .model-card-head { display: flex; align-items: center; gap: 0.9rem; }
   .model-card-text { min-width: 0; flex: 1; }
   .model-card-text h2 { margin: 0 0 0.2rem; overflow-wrap: anywhere; }
-  .model-card-text p { margin: 0.15rem 0; }
+  .model-card-text p { margin: 0.15rem 0; overflow-wrap: anywhere; } /* long e-mail addresses */
   .model-card-compact { padding: 0.65rem 0.75rem; }
   .model-card-compact .model-card-head { gap: 0.65rem; }
   .model-card-compact .model-card-text h2 { font-size: 1.1rem; line-height: 1.25; }

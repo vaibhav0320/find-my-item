@@ -1,8 +1,8 @@
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=27";
 import {
   codeField, emailField, forgetPendingEmail, linkRow, pendingEmail, rememberPendingEmail, resendButton, textLink,
-} from "./authkit.js?v=26";
-import { button, errorBox, fill, h, icon, mountShell, submitWith } from "./ui.js?v=26";
+} from "./authkit.js?v=27";
+import { button, errorBox, fill, h, icon, mountShell, submitWith } from "./ui.js?v=27";
 
 const { main } = mountShell({ title: "Check your email", hideTabs: true });
 

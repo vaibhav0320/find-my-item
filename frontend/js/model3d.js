@@ -6,7 +6,7 @@
 //   2. shows it so they can pick the front (`createViewer`),
 //   3. draws it from 16 camera angles with the map's own projection into one picture (`makeSprites`),
 //      which the map then shows instead of the plain box shape.
-import { C1, C2 } from "./isoconst.js?v=26";
+import { C1, C2 } from "./isoconst.js?v=27";
 
 let threePromise = null;
 export function loadThree() {
@@ -272,9 +272,11 @@ export async function createViewer(container, { autoRotate = false } = {}) {
 
 // Draws the model from FRAMES camera angles, laid out in one sheet, using the map's projection so the picture
 // lines up with the floor. Returns { canvas, meta } where `meta` is what the server stores (see schemas.ModelMeta).
-export async function makeSprites(model, { frames = FRAMES, cols = SHEET_COLS, onProgress = () => {} } = {}) {
+// `stretch` makes it taller (> 1) or shorter without changing its floor size; `only` draws just those frames.
+export async function makeSprites(model, { frames = FRAMES, cols = SHEET_COLS, stretch = 1, only = null, onProgress = () => {} } = {}) {
   const { THREE, holder, size } = model;
-  const { bw, bd, bh } = size;
+  const { bw, bd } = size;
+  const bh = size.bh * stretch;
   const hw = bw / 2;
   const hd = bd / 2;
 
@@ -335,7 +337,8 @@ export async function makeSprites(model, { frames = FRAMES, cols = SHEET_COLS, o
   const ctx = sheet.getContext("2d");
   const saved = holder.rotation.y;
   try {
-    for (let k = 0; k < frames; k++) {
+    holder.scale.y = holder.scale.x * stretch;
+    for (const k of only ?? Array.from({ length: frames }, (_, i) => i)) {
       // turning the camera by `yaw` is turning the model the other way round
       holder.rotation.y = -((k * 2 * Math.PI) / frames);
       holder.updateMatrixWorld(true);
@@ -346,6 +349,7 @@ export async function makeSprites(model, { frames = FRAMES, cols = SHEET_COLS, o
     }
   } finally {
     holder.rotation.y = saved;
+    holder.scale.y = holder.scale.x;
     holder.updateMatrixWorld(true);
     scene.remove(holder);
     renderer.dispose();
@@ -367,6 +371,46 @@ export async function makeSprites(model, { frames = FRAMES, cols = SHEET_COLS, o
     tris: model.tris,
   };
   return { canvas: sheet, meta };
+}
+
+// The server keeps the .glb as it was uploaded, not which side was chosen as the front. Find it again by drawing
+// each possibility and keeping the one that looks most like the saved picture.
+export async function matchFront(model, meta, picture) {
+  const fits = [0, 90, 180, 270].map((front) => {
+    const { bw, bd } = setFront(model, front);
+    return { front, off: Math.abs(bw - meta.bw) + Math.abs(bd - meta.bd) };
+  });
+  const closest = Math.min(...fits.map((f) => f.off));
+  const views = [0, Math.floor(meta.frames / 4)];
+  const size = 48;
+  const small = document.createElement("canvas");
+  small.width = size;
+  small.height = size;
+  const ctx = small.getContext("2d", { willReadFrequently: true });
+  const pixels = (source, sheetMeta, frame) => {
+    ctx.clearRect(0, 0, size, size);
+    ctx.drawImage(
+      source,
+      (frame % sheetMeta.cols) * sheetMeta.frame_w, Math.floor(frame / sheetMeta.cols) * sheetMeta.frame_h,
+      sheetMeta.frame_w, sheetMeta.frame_h, 0, 0, size, size,
+    );
+    return ctx.getImageData(0, 0, size, size).data;
+  };
+
+  let best = null;
+  for (const { front } of fits.filter((f) => f.off <= closest + 0.02)) {
+    setFront(model, front);
+    const drawn = await makeSprites(model, { frames: meta.frames, cols: meta.cols, only: views });
+    let diff = 0;
+    for (const frame of views) {
+      const want = pixels(picture, meta, frame);
+      const got = pixels(drawn.canvas, drawn.meta, frame);
+      for (let i = 0; i < want.length; i++) diff += Math.abs(want[i] - got[i]);
+    }
+    if (!best || diff < best.diff) best = { front, diff };
+  }
+  setFront(model, best.front);
+  return best.front;
 }
 
 export const canvasToPng = (canvas) =>

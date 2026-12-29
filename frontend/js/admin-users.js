@@ -1,8 +1,8 @@
 // Administration (admins only): every account with its storage and counts, plus a few controls.
 // Administrators never see anyone's places, items or photos: the server only sends totals.
-import { api } from "./api.js?v=26";
-import { fmtSize } from "./authkit.js?v=26";
-import { button, confirmSheet, errorBox, fill, h, icon, mountShell, showError, submitWith } from "./ui.js?v=26";
+import { api } from "./api.js?v=27";
+import { fmtSize } from "./authkit.js?v=27";
+import { button, confirmSheet, errorBox, fill, h, icon, mountShell, showError, submitWith } from "./ui.js?v=27";
 
 const { main } = mountShell({ title: "Administration", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 

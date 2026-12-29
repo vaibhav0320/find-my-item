@@ -1,5 +1,12 @@
 # Active Context
 
+## Latest: 3D map draw order, furniture height, rotate without unlocking (assets `?v=27`, not committed)
+- **Draw order:** `js/isosort.js` sorts real 3D boxes (screen overlap + separating axis + topological sort) instead of centre depth, so items by a wall no longer paint over it. After a drag the angle snaps to 22.5 degrees.
+- **Height:** `Location.plan_height` (50-200%, NULL = 100), "Height %" control in "Arrange inside room". Width/Depth unchanged (user's choice: models keep their shape). Uploaded models are redrawn in the browser (`js/modelstretch.js`, `model3d.makeSprites({stretch})`, `matchFront`).
+- **Rotation:** lock button removed; sideways drag turns, up/down swipe scrolls, buttons always shown; zoomed = drag pans.
+- Verified: 391 backend tests, e2e http (65) + https (8) green, no console errors. NOT tested on a real phone (touch). A small overlap may show mid-drag.
+- Also fixed: long e-mail addresses widened `admin-models.html` (`overflow-wrap: anywhere`).
+
 ## Latest: ownership transfer + shared-home account deletion (assets `?v=24`)
 - Owner hands a home to a member (password, quota checks, atomic, email); owner can't delete the account while others use an owned home unless they delete it for everyone. 378 backend tests (`tests/test_transfer.py`, 12), e2e http + https green. Still open: scan "Which home?" chooser, site settings page, viewer UI still shows the floor-plan edit controls, item moves between homes of different owners don't re-check quota/move files. Occasional e2e flake: right after sign-out the login page may not have rendered `.auth-link` yet (steps "forgot password" / "delete account" failed once, passed on rerun).
 

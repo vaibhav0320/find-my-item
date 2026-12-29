@@ -62,6 +62,14 @@ def test_old_layout_is_upgraded(media_dir):
     assert not (media_dir / "u1").exists()
 
 
+def test_old_places_get_a_height_column(media_dir):
+    eng = old_database(media_dir)
+    SQLModel.metadata.create_all(eng)
+    migrations.upgrade(eng)
+    with eng.connect() as c:
+        assert c.execute(text("SELECT plan_height FROM location")).all() == [(None,), (None,), (None,)]
+
+
 def test_upgrade_twice_changes_nothing(media_dir):
     eng = old_database(media_dir)
     SQLModel.metadata.create_all(eng)

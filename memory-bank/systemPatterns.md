@@ -81,6 +81,11 @@ one script per page. User text is only inserted via textContent (no innerHTML). 
 - Admin routes are the one place `get_db` may read owned rows: Model3D only, always logged. Everything else stays hidden from administrators.
 - Frontend never inserts the model name with innerHTML; GLB is parsed in the browser only (blob/data URLs only, WASM-free formats).
 
+## 3D map drawing (`js/minimap.js`)
+- Every solid in the scene (walls, partitions, windows, door posts/leaf, stairs, furniture, models) has a 3D box and is ordered by `isosort.sortBoxes`; flat ground (floor, door swing) goes in `floorLayer`. Do not go back to sorting by centre depth; a new solid needs a box.
+- Height: `heightScale(cab)` from `plan_height`; built-in shapes stretch through `zAt()`, the pin follows (`interiorItemTopZ`), under-stairs furniture stays capped. Sprites are orthographic and cannot be stretched in 2D: `modelstretch.js` re-renders the GLB (cached per file + percent, normal height until ready).
+- Camera: no lock. Sideways pointer drag rotates (`touch-action: pan-y` when not zoomed), snaps to 22.5 degrees on release.
+
 ## Shared homes and roles
 - `Home.owner_id` = the account that owns/pays for the home. EVERY row inside a home (Location, Floor, Item, Photo) carries `home_id` and an `owner_id` equal to the HOME OWNER (not the uploader), so quotas/counts stay per owner (`services/quota.py`, counts use `fmi_unscoped`).
 - `HomeMember(home_id, user_id|None, email, role admin|editor|viewer, status invited|active, invited_by)`; `user_id` is NULL while an invitation waits for that address to sign up (`services/members.attach_pending_invites` runs in `/api/auth/verify` and leaves the row `invited`). `scope.reload_scope` loads ONLY `status == "active"` rows, so an invited person sees nothing; they answer through `routers/invitations.py` (`GET /api/invitations`, `POST /{id}/accept`, `DELETE /{id}` = decline; only the invitee, others get 404). Invited rows count toward the 4-person limit and the admin can cancel them with the normal remove route.

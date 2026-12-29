@@ -1,10 +1,10 @@
 // My account: who I am, how much space I use, change password, download my data, sign out, delete.
-import { api } from "./api.js?v=26";
-import { fmtSize } from "./authkit.js?v=26";
-import { chooseDefaultHome, loadHomes } from "./homes.js?v=26";
+import { api } from "./api.js?v=27";
+import { fmtSize } from "./authkit.js?v=27";
+import { chooseDefaultHome, loadHomes } from "./homes.js?v=27";
 import {
   button, confirmSheet, errorBox, fill, h, icon, mountShell, passwordField, pillGroup, showError, submitWith,
-} from "./ui.js?v=26";
+} from "./ui.js?v=27";
 
 const { main } = mountShell({ title: "My account", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 

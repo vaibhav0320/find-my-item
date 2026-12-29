@@ -381,7 +381,7 @@ export const api = {
     nextCode: (parentId, position) =>
       request("/api/locations/next-code" + qs({ parent_id: parentId, position })),
     // positions: [{ id, unplaced?, floor_id, x, y, w, h, door_side, door_offset, doors?: [{ side, offset, width? }] }];
-    // containers?: [{ id, unplaced?, x, y, w, h, rot }] (room-relative interior items). -> all rooms
+    // containers?: [{ id, unplaced?, x, y, w, h, rot, height }] (room-relative interior items; height in %). -> all rooms
     saveMapLayout: (positions, containers = undefined, home_id = undefined) =>
       request(
         "/api/locations/map-layout" + qs({ home_id }),

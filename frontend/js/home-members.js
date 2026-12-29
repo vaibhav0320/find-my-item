@@ -1,11 +1,11 @@
 // Sharing: who is in this home, and what each person may do. Invite by email, change roles, leave.
 // Home administrators manage people; everyone else can see the list and leave.
-import { api } from "./api.js?v=26";
-import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=26";
-import { emailField } from "./authkit.js?v=26";
+import { api } from "./api.js?v=27";
+import { getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=27";
+import { emailField } from "./authkit.js?v=27";
 import {
   button, confirmSheet, errorBox, field, fill, h, mountShell, passwordField, pillGroup, showError, submitWith,
-} from "./ui.js?v=26";
+} from "./ui.js?v=27";
 
 const { main } = mountShell({ title: "Sharing", backHref: "index.html", activeTab: "home", homeSwitcher: false });
 

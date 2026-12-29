@@ -251,12 +251,15 @@ def save_map_layout(
         for c in room_children
     }
 
+    heights: dict[int, int | None] = {}  # only the items whose height was sent
     for centry in body.containers:
         loc = session.get(Location, centry.id)
         if loc is None:
             raise HTTPException(404, "We could not find that place.")
         if centry.id not in child_by_id:
             raise HTTPException(422, "Only items directly inside a room can be placed in the room layout.")
+        if centry.height is not None:
+            heights[centry.id] = None if centry.height == 100 else centry.height
         if centry.unplaced:
             child_state[centry.id] = dict(
                 plan_unplaced=True, plan_x=None, plan_y=None, plan_w=None, plan_h=None, plan_rot=0,
@@ -317,6 +320,8 @@ def save_map_layout(
         c_loc = child_by_id[cid]
         for name, value in cfields.items():
             setattr(c_loc, name, value)
+        if cid in heights:
+            c_loc.plan_height = heights[cid]
         session.add(c_loc)
     session.commit()
     ordered = sorted(rooms, key=lambda r: r.id)

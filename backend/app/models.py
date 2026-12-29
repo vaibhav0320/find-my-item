@@ -116,6 +116,7 @@ class Location(SQLModel, table=True):
     plan_w: int | None = None
     plan_h: int | None = None
     plan_rot: int | None = None  # 0 | 90 | 180 | 270 (orientation for room interior items)
+    plan_height: int | None = None  # how tall furniture is drawn on the 3D map, in percent; None = normal
     door_side: str | None = None  # N | E | S | W (first door, synced with doors_json)
     door_offset: int | None = None  # grid units along that wall, where the door starts
     doors_json: str | None = None  # JSON list of {"side": "N"|"E"|"S"|"W", "offset": int, "width"?: int, "inset"?: int}

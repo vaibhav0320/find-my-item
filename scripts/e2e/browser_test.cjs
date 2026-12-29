@@ -57,7 +57,7 @@ const emailedCode = async (to, purpose) => {
 
 
 // A tiny .glb: a box w x h x d (metres) textured with a JPEG, standing on y = 0, front facing +Z.
-const makeGlb = (w, h, d, jpeg) => {
+const makeGlb = (w, h, d, jpeg, moreNodes = []) => {
   const pos = [], nor = [], uv = [], idx = [];
   const faces = [
     [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
@@ -82,7 +82,7 @@ const makeGlb = (w, h, d, jpeg) => {
   const bin = Buffer.concat(parts);
   const min = [-w / 2, 0, -d / 2], max = [w / 2, h, d / 2];
   const json = {
-    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0, ...moreNodes.map((_, i) => i + 1)] }], nodes: [{ mesh: 0 }, ...moreNodes],
     meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
     materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.9 } }],
     textures: [{ source: 0 }], images: [{ bufferView: 4, mimeType: "image/jpeg" }],
@@ -318,6 +318,57 @@ const totalTimer = setTimeout(() => {
     const upper = await page.$$eval(".plan-room", (els) => els.map((e) => e.textContent));
     expect(upper.length === 1 && upper[0].includes("Study"), "first floor rooms: " + upper.join("|"));
     await clickText(".plan-floors .pill", "Ground floor");
+  });
+
+  await step("3D map: dragging sideways turns it without unlocking; buttons and reset work", async () => {
+    await go("index.html", ".plan-iso");
+    expect(!(await page.$(".minimap-lock-btn")), "there should be no lock button any more");
+    const yaw = () => page.$eval(".minimap-angle-readout", (e) => parseInt(e.textContent, 10));
+    const snapped = Array.from({ length: 16 }, (_, k) => Math.round(k * 22.5));
+    expect((await yaw()) === 45, "the map should start at its usual angle");
+    await page.$eval(".plan-iso", (e) => e.scrollIntoView({ block: "center" }));
+    await sleep(150);
+    const b = await planBox();
+    const drag = async (x, y, dx, dy) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 });
+      await page.mouse.move(x + dx, y + dy, { steps: 4 });
+      await page.mouse.up();
+      await settle();
+    };
+    await drag(b.x + 8, b.y + 8, 0, 60);
+    expect((await yaw()) === 45, "an up / down drag must not turn the map");
+    await drag(b.x + b.w / 2, b.y + b.h / 2, -110, 6);
+    const turned = await yaw();
+    expect(turned !== 45 && snapped.includes(turned), `dragging should turn the map and settle on a picture angle, got ${turned}`);
+    expect(page.url().endsWith("index.html"), "dragging must not open a room");
+    await clickText(".minimap-rotate-bar button", "Rotate right");
+    await settle();
+    expect((await yaw()) === Math.round((turned + 45) % 360) || Math.abs((await yaw()) - ((turned + 45) % 360)) <= 1, "Rotate right should add 45");
+    await clickText(".minimap-rotate-bar button", "Reset angle");
+    await settle();
+    expect((await yaw()) === 45, "Reset angle should go back");
+    const wider = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(wider <= 1, "index.html overflows horizontally with the rotate buttons");
+  });
+
+  await step("3D map: furniture against the walls, seen from four sides", async () => {
+    const bedroom = (await api("/api/locations?parent_id=null")).find((r) => r.name === "Bedroom");
+    const made = [];
+    for (const [name, type] of [["Wall bed", "Bed"], ["Wall sofa", "Sofa"], ["Wall wardrobe", "Wardrobe"]]) {
+      made.push(await api("/api/locations", { method: "POST", body: { name, parent_id: bedroom.id, type, position: "Floor" } }));
+    }
+    await go("index.html", ".plan-iso");
+    await page.$eval(".plan-iso", (e) => e.scrollIntoView({ block: "center" }));
+    for (let turn = 0; turn < 4; turn++) {
+      await sleep(250);
+      await shot(`01c-walls-${turn}`);
+      await clickText(".minimap-rotate-bar button", "Rotate right");
+      await clickText(".minimap-rotate-bar button", "Rotate right");
+    }
+    await clickText(".minimap-rotate-bar button", "Reset angle").catch(() => {});
+    for (const place of made) await api(`/api/locations/${place.id}`, { method: "DELETE" });
   });
 
   await step("map editor: clear all rooms, place with custom width & length, drag, save, reset", async () => {
@@ -1377,6 +1428,55 @@ const totalTimer = setTimeout(() => {
     await planSvg.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await sleep(300);
     await planSvg.asElement().screenshot({ path: `${SHOTS}/32-map-with-model.png` });
+  });
+
+  await step("3D models: the front that was chosen is found again from the saved picture", async () => {
+    const fs = require("fs");
+    // a seat with a tall thin back: looks different from every side
+    const glb = makeGlb(1.8, 0.45, 0.9, fs.readFileSync(PHOTO), [{ mesh: 0, scale: [1, 2.2, 0.2], translation: [0, 0, -0.36] }]);
+    await go("models.html", "#main");
+    const found = await page.evaluate(async (b64) => {
+      const engine = await import("./js/model3d.js");
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const model = await engine.loadGlb(bytes.buffer);
+      const out = [];
+      for (const front of [0, 90, 180, 270]) {
+        engine.setFront(model, front);
+        const { canvas, meta } = await engine.makeSprites(model);
+        engine.setFront(model, 0);
+        out.push(await engine.matchFront(model, meta, canvas));
+      }
+      return out;
+    }, glb.toString("base64"));
+    expect(found.join() === "0,90,180,270", "wrong front found: " + found.join());
+  });
+
+  await step("3D models: a model can be made taller in the editor and the map redraws it", async () => {
+    const all = await api("/api/locations", { token: secondToken });
+    const room = all.find((l) => l.name === "Basement vault");
+    const height = () => page.$eval(".plan-model-hit", (e) => e.getBBox().height);
+    await go(`location.html?id=${sofaId}`, ".plan-model-sprite");
+    const before = await height();
+    await go(`map.html?room=${room.id}`, ".map-inspector");
+    await clickText(".map-stairs-pills .pill", "Blue sofa");
+    await page.waitForSelector("#furn-height", { timeout: 8000 });
+    for (let i = 0; i < 10; i++) await page.click('button[aria-label="Increase height %"]');
+    expect((await page.$eval("#furn-height", (e) => e.value)) === "200", "height should stop at 200%");
+    await page.$eval("#furn-height", (e) => e.scrollIntoView({ block: "center" }));
+    await shot("32b-height-control");
+    expect((await overflow()) <= 1, "map.html overflows horizontally with the height control");
+    await page.click('button[aria-label="Save map"]');
+    await sleep(1200);
+    expect((await api(`/api/locations/${sofaId}`, { token: secondToken })).plan_height === 200, "height was not saved");
+    await go(`location.html?id=${sofaId}`, ".plan-model-sprite");
+    await page.waitForSelector('.plan-model-sprite[data-height="200"]', { timeout: 30000 });
+    expect((await height()) > before * 1.2, "the model did not get taller");
+    await page.$eval(".plan-model-sprite", (e) => e.ownerSVGElement.scrollIntoView({ block: "center" }));
+    await sleep(300);
+    await shot("32c-map-with-taller-model");
+    const cut = await page.evaluate(() =>
+      document.querySelector(".plan-pin-callout").getBoundingClientRect().top - document.querySelector(".plan-iso").getBoundingClientRect().top);
+    expect(cut >= 0, `the pin's name label is cut off at the top by ${-cut}px`);
   });
 
   await step("3D models: the owner shares it, an administrator sees and approves it, others can use it", async () => {

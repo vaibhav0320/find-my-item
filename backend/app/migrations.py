@@ -81,6 +81,14 @@ def ensure_location_shape_columns(bind) -> None:
                 conn.exec_driver_sql(f"ALTER TABLE location ADD COLUMN {name} VARCHAR")
 
 
+def ensure_location_height_column(bind) -> None:
+    """`location`: how tall furniture is drawn on the map (empty = normal height)."""
+    have = _columns(bind, "location")
+    if have and "plan_height" not in have:
+        with bind.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE location ADD COLUMN plan_height INTEGER")
+
+
 def _ensure_photo_home_column(bind) -> None:
     have = _columns(bind, "photo")
     if have and "home_id" not in have:
@@ -211,6 +219,7 @@ def upgrade(bind) -> None:
     ensure_member_columns(bind)
     ensure_location_model_columns(bind)
     ensure_location_shape_columns(bind)
+    ensure_location_height_column(bind)
     _ensure_photo_home_column(bind)
     if "location" not in inspect(bind).get_table_names():
         return

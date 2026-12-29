@@ -77,6 +77,7 @@ def _location_fields(session: Session, loc: Location) -> dict:
         plan_w=loc.plan_w,
         plan_h=loc.plan_h,
         plan_rot=(loc.plan_rot if loc.plan_rot in (0, 90, 180, 270) else 0),
+        plan_height=loc.plan_height or 100,
         door_side=loc.door_side,
         door_offset=loc.door_offset,
         doors=parse_room_doors(loc),

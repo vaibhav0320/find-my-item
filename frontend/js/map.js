@@ -2,9 +2,9 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=26";
-import { openModelPicker } from "./modelpicker.js?v=26";
-import { getActiveHomeId, homeScope } from "./homes.js?v=26";
+import { api } from "./api.js?v=27";
+import { openModelPicker } from "./modelpicker.js?v=27";
+import { getActiveHomeId, homeScope } from "./homes.js?v=27";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -19,6 +19,9 @@ import {
   clamp,
   computeLayout,
   computeRoomInteriorLayout,
+  ITEM_HEIGHT_STEP,
+  MAX_ITEM_HEIGHT,
+  MIN_ITEM_HEIGHT,
   computeStairWallGaps,
   defaultItemSize,
   doorCenterFor,
@@ -39,7 +42,7 @@ import {
   stairsSvgFor,
   targetFloorForStair,
   underStairsFreeRect,
-} from "./minimap.js?v=26";
+} from "./minimap.js?v=27";
 import {
   area,
   compatible,
@@ -52,7 +55,7 @@ import {
   resizeShape,
   wallCrosses,
   wallRuns,
-} from "./shapes.js?v=26";
+} from "./shapes.js?v=27";
 import {
   CABINET_TYPES,
   button,
@@ -70,7 +73,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=26";
+} from "./ui.js?v=27";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 
@@ -190,14 +193,14 @@ function editPart(e, part, dx, dy, resize = false) {
   return withShape(e, { walls: e.walls.map((old, i) => (i === part.idx ? next : old)) });
 }
 
-function sizeControl(labelText, inputId, initialValue, min, max, onCommit) {
+function sizeControl(labelText, inputId, initialValue, min, max, onCommit, step = 1) {
   const input = h("input", {
     id: inputId,
     type: "number",
     class: "dim-input",
     min: String(min),
     max: String(max),
-    step: "1",
+    step: String(step),
     inputmode: "numeric",
     value: String(initialValue),
   });
@@ -221,7 +224,7 @@ function sizeControl(labelText, inputId, initialValue, min, max, onCommit) {
       type: "button",
       class: "btn small dim-step",
       "aria-label": `Decrease ${labelText.toLowerCase()}`,
-      onclick: () => apply(Number(input.value) - 1),
+      onclick: () => apply(Number(input.value) - step),
     },
     icon("minus", 18),
   );
@@ -231,7 +234,7 @@ function sizeControl(labelText, inputId, initialValue, min, max, onCommit) {
       type: "button",
       class: "btn small dim-step",
       "aria-label": `Increase ${labelText.toLowerCase()}`,
-      onclick: () => apply(Number(input.value) + 1),
+      onclick: () => apply(Number(input.value) + step),
     },
     icon("plus", 18),
   );
@@ -305,6 +308,13 @@ function renderEditor(allLocations, rooms, floorsIn) {
     }
   }
 
+  // How tall each piece of furniture is drawn on the 3D map, in percent (100 = normal).
+  let itemHeight = new Map();
+  for (const r of rooms) {
+    for (const c of childrenOf(r.id)) itemHeight.set(c.id, c.plan_height || 100);
+  }
+  const heightOf = (id) => itemHeight.get(id) ?? 100;
+
   const roomsOnFloor = (fid) => rooms.filter((r) => plan.has(r.id) && plan.get(r.id).floor_id === fid);
   const stairsOnFloor = (fid) => stairs.get(fid) || [];
   const unplacedRooms = () => rooms.filter((r) => !plan.has(r.id));
@@ -343,6 +353,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
   let activeLengthCtrl = null;
   let activeItemWCtrl = null;
   let activeItemHCtrl = null;
+  let activeItemTallCtrl = null;
 
   const err = errorBox();
   const conflictNote = h("div", { class: "notice map-overlap-hint", role: "status", hidden: true });
@@ -354,6 +365,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       plan: [...plan],
       stairs: [...stairs],
       itemPlan: [...itemPlan],
+      itemHeight: [...itemHeight],
     });
   const restore = (text) => {
     const s = JSON.parse(text);
@@ -362,6 +374,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     if (Array.isArray(s.itemPlan)) {
       itemPlan = new Map(s.itemPlan.map(([k, v]) => [k, { ...v }]));
     }
+    if (Array.isArray(s.itemHeight)) itemHeight = new Map(s.itemHeight);
   };
 
   // Clamp any explicitly placed interior items if their parent room was shrunk
@@ -848,6 +861,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       if (slot) {
         if (activeItemWCtrl) activeItemWCtrl.set(slot.w);
         if (activeItemHCtrl) activeItemHCtrl.set(slot.h);
+        if (activeItemTallCtrl) activeItemTallCtrl.set(heightOf(selectedItemId));
       }
     }
     updateConflictBanner();
@@ -933,6 +947,15 @@ function renderEditor(allLocations, rooms, floorsIn) {
     itemPlan.set(itemId, { ...cur, x, y, w, h: h2 });
     err.hidden = true;
     refresh();
+  }
+
+  function setInteriorItemHeight(itemId, percent) {
+    if (percent === heightOf(itemId)) return;
+    history.push(snapshot());
+    itemHeight.set(itemId, percent);
+    err.hidden = true;
+    refresh();
+    refreshBar();
   }
 
   function rotateInteriorItem(roomId, itemId) {
@@ -1411,15 +1434,15 @@ function renderEditor(allLocations, rooms, floorsIn) {
     for (const r of rooms) {
       for (const c of childrenOf(r.id)) {
         if (reset) {
-          containers.push({ id: c.id, unplaced: false, x: null, y: null, w: null, h: null, rot: 0 });
+          containers.push({ id: c.id, unplaced: false, x: null, y: null, w: null, h: null, rot: 0, height: 100 });
           continue;
         }
         const st = itemPlan.get(c.id);
         if (!st) continue;
         if (st.unplaced) {
-          containers.push({ id: c.id, unplaced: true, rot: 0 });
+          containers.push({ id: c.id, unplaced: true, rot: 0, height: heightOf(c.id) });
         } else if (st.x === null) {
-          containers.push({ id: c.id, unplaced: false, x: null, y: null, w: null, h: null, rot: st.rot || 0 });
+          containers.push({ id: c.id, unplaced: false, x: null, y: null, w: null, h: null, rot: st.rot || 0, height: heightOf(c.id) });
         } else {
           containers.push({
             id: c.id,
@@ -1429,6 +1452,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
             w: st.w,
             h: st.h,
             rot: st.rot || 0,
+            height: heightOf(c.id),
           });
         }
       }
@@ -2503,6 +2527,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     activeLengthCtrl = null;
     activeItemWCtrl = null;
     activeItemHCtrl = null;
+    activeItemTallCtrl = null;
 
     const undoBtn = button("Undo", {
       small: true,
@@ -2577,6 +2602,16 @@ function renderEditor(allLocations, rooms, floorsIn) {
           setInteriorItemSize(room.id, selItem.id, effectiveRoomItems(room.id).get(selItem.id).w, h2),
         );
 
+        activeItemTallCtrl = sizeControl(
+          "Height %",
+          "furn-height",
+          heightOf(selItem.id),
+          MIN_ITEM_HEIGHT,
+          MAX_ITEM_HEIGHT,
+          (pct) => setInteriorItemHeight(selItem.id, pct),
+          ITEM_HEIGHT_STEP,
+        );
+
         const movePad = [
           ["↑ Up", 0, -1],
           ["← Left", -1, 0],
@@ -2639,7 +2674,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
                 })
               : h("span", { class: "muted small" }, "(Auto-placed)"),
           ),
-          h("div", { class: "dim-grid" }, activeItemWCtrl.element, activeItemHCtrl.element),
+          h("div", { class: "dim-grid" }, activeItemWCtrl.element, activeItemHCtrl.element, activeItemTallCtrl.element),
+          h("p", { class: "muted small" }, "100% is the normal height. Save, then see it on the 3D map."),
           h("div", { class: "plan-pad", "aria-label": `Move ${selItem.name}` }, movePad),
         );
       }

@@ -359,3 +359,27 @@ def test_turn_on_map_rotates_room_furniture(client):
     assert by_id[sofa["id"]]["plan_rot"] == 90 and (by_id[sofa["id"]]["plan_w"], by_id[sofa["id"]]["plan_h"]) == (2, 4)
 
 
+def test_furniture_height_is_saved_kept_and_limited(client):
+    ground = client.get("/api/floors").json()[0]
+    living = make(client, "Living")
+    room = slot(living, ground["id"], 2, 2, w=10, h=8)
+    assert put(client, room).status_code == 200
+    bed = client.post(
+        "/api/locations",
+        json={"name": "Bed", "parent_id": living["id"], "type": "Bed", "position": "Floor"},
+    ).json()
+    assert bed["plan_height"] == 100
+
+    def save(**extra):
+        entry = {"id": bed["id"], "x": 1, "y": 1, "w": 4, "h": 3, **extra}
+        return client.put("/api/locations/map-layout", json={"positions": [room], "containers": [entry]})
+
+    def height():
+        return client.get(f"/api/locations/{bed['id']}").json()["plan_height"]
+
+    assert save(height=150).status_code == 200 and height() == 150
+    assert save().status_code == 200 and height() == 150  # not sent: unchanged
+    assert save(height=40).status_code == 422
+    assert save(height=210).status_code == 422
+    assert height() == 150
+    assert save(height=100).status_code == 200 and height() == 100

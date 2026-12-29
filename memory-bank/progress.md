@@ -1,6 +1,7 @@
 # Progress
 
 ## Works
+- **3D map (`?v=27`):** box-based draw order (`isosort.js`), furniture/model height 50-200% (`Location.plan_height`), rotate by dragging or buttons with no lock. 391 backend tests, 65 http + 8 https browser checks. Real-phone touch not tested. Older notes below about the `Locked`/`Lock` button are superseded.
 - **Ownership transfer:** Make owner (password, quota check, charged to new owner, optional leave, email); account deletion blocked for shared owned homes unless handed over or deleted for everyone. `tests/test_transfer.py`.
 - **Invitation answers + starting home:** invited people accept or decline first (nothing visible before), `tests/test_sharing.py` (23 tests), e2e steps for accept, starting home, decline.
 - **Sharing homes:** invite by email as editor/viewer, change roles, remove, leave; viewers get a view-only UI; per-home roles enforced server-side; 4 people per home; `tests/test_sharing.py` (17), `tests/test_migrations.py` (2), e2e "sharing:" steps. Missing: ownership transfer, account-deletion rules for shared homes, scan "Which home?" chooser, site settings.
