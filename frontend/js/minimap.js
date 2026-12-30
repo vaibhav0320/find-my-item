@@ -3,16 +3,16 @@
 // - Drag sideways on the 3D map (or use Rotate left / Rotate right / Reset angle) to turn it; when zoomed in, dragging pans.
 // - Front-facing walls automatically lower as cutaway walls so shelves, tables, sofas, beds, and doors on all 4 walls are visible.
 // - Tap any room floor or 3D furniture/shelf/cabinet to open that place; tap any stairs to jump to the connected floor.
-import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=27";
-import { button, fill, h, icon } from "./ui.js?v=27";
-import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=27";
-import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=27";
-import { boxAt, sortBoxes } from "./isosort.js?v=27";
-import { stretchedSprite } from "./modelstretch.js?v=27";
+import { DEFAULT_APP_SETTINGS, getCachedAppSettings, loadAppSettings, mediaUrl } from "./api.js?v=30";
+import { button, fill, h, icon } from "./ui.js?v=30";
+import { ISO_X, ISO_Y, ISO_Z, S_X, S_Y } from "./isoconst.js?v=30";
+import { fitModel, frameFor, frameLayout } from "./modelfit.js?v=30";
+import { boxAt, sortBoxes } from "./isosort.js?v=30";
+import { DETAIL_FRAMES, detailUnavailable, detailedSprite } from "./modelstretch.js?v=30";
 import {
   area, compatible, coversCell, doorLine, doorStep, floorTest, hasCell, insetLoop, largestRect, outlineLoops,
   rectOnFloor, wallCrosses, wallRuns, wallsOf,
-} from "./shapes.js?v=27";
+} from "./shapes.js?v=30";
 
 export const MIN_ZOOM = 1;
 export const ZOOM_STEP = 0.25;
@@ -78,7 +78,6 @@ export const stairsSvgFor = (rot = 0) => (rot === 90 || rot === 270 ? STAIRS_SVG
 
 // 30-degree isometric projection constants (SVG user units per grid square)
 const DEFAULT_YAW_DEG = 45;
-const YAW_SNAP_DEG = 22.5; // the angles uploaded models were drawn from (16 pictures), so they line up with the walls
 const YAW_STORAGE_KEY = "fmi_map_yaw_deg";
 
 const WALL_H = 2.24;
@@ -110,7 +109,12 @@ function normalizeYaw(deg) {
   return ((n % 360) + 360) % 360;
 }
 
-const snapYaw = (deg) => normalizeYaw(Math.round(normalizeYaw(deg) / YAW_SNAP_DEG) * YAW_SNAP_DEG);
+// Settle on an angle there is a model picture for, so models line up with the walls. A device that cannot draw
+// the extra pictures only has the 16 saved ones.
+const snapYaw = (deg) => {
+  const step = 360 / (detailUnavailable() ? 16 : DETAIL_FRAMES);
+  return normalizeYaw(Math.round(normalizeYaw(deg) / step) * step);
+};
 
 function savedYaw() {
   try {
@@ -1062,6 +1066,8 @@ function convexHull(points) {
 
 // An uploaded 3D model: the browser drew it from 16 camera angles into one picture (see model3d.js). Here we show
 // the angle that matches the camera, scaled to sit inside the place's rectangle, resting on the floor.
+const spriteImages = new WeakMap(); // place -> its <image>, kept between redraws so it never flashes while turning
+
 function buildModelGroup(cam, cab, x0, y0, x1, y1, rot, isHere, baseZ, maxHeightCap, onSpriteReady) {
   const own = cab.model.meta;
   const k = heightScale(cab);
@@ -1070,27 +1076,36 @@ function buildModelGroup(cam, cab, x0, y0, x1, y1, rot, isHere, baseZ, maxHeight
   const cy = (y0 + y1) / 2;
   const fitted = fitModel(k === 1 ? own : { ...own, bh: own.bh * k }, x1 - x0, y1 - y0, rot, maxHeightCap);
   const s = fitted.s;
-  // a new height needs a new set of pictures; until they are drawn the model shows at its normal height
-  const stretched = percent !== 100 ? stretchedSprite(cab.model, percent, onSpriteReady) : null;
-  const meta = stretched?.meta ?? own;
-  const height = stretched || percent === 100 ? fitted.height : own.bh * s;
+  // A new height, or an angle between the saved pictures, needs more pictures; until they are drawn the model
+  // shows its saved one (normal height, nearest angle).
+  const turnedSteps = cam.yawDeg / (360 / own.frames);
+  const between = own.frames < DETAIL_FRAMES && Math.abs(turnedSteps - Math.round(turnedSteps)) > 1e-6;
+  const drawn = detailedSprite(cab.model, percent, { wanted: percent !== 100 || between, onReady: onSpriteReady });
+  const meta = drawn?.meta ?? own;
+  const height = drawn || percent === 100 ? fitted.height : own.bh * s;
   const lay = frameLayout(meta, frameFor(meta, cam.yawDeg, rot), s);
   const [px, py] = cam.iso(cx, cy, baseZ);
 
-  const image = svgEl("image", {
-    href: stretched?.url ?? mediaUrl(cab.model.sprite_url),
-    x: 0,
-    y: 0,
-    width: lay.sheetW,
-    height: lay.sheetH,
-    preserveAspectRatio: "none",
-    "pointer-events": "none",
-  });
+  const href = drawn?.url ?? mediaUrl(cab.model.sprite_url);
+  let image = spriteImages.get(cab);
+  if (image?.getAttribute("href") !== href) {
+    image = svgEl("image", {
+      href,
+      x: 0,
+      y: 0,
+      width: lay.sheetW,
+      height: lay.sheetH,
+      preserveAspectRatio: "none",
+      "pointer-events": "none",
+    });
+    spriteImages.set(cab, image);
+  }
   const sprite = svgEl(
     "svg",
     {
       class: "plan-model-sprite",
-      "data-height": String(stretched ? percent : 100),
+      "data-height": String(drawn ? percent : 100),
+      "data-frames": String(meta.frames),
       x: (px - lay.anchorX).toFixed(2),
       y: (py - lay.anchorY).toFixed(2),
       width: lay.width.toFixed(2),
@@ -1320,9 +1335,9 @@ function buildIsoInteriorItem(cam, cab, x0, y0, x1, y1, rot, isHere, shouldAllow
   });
   if (modelGroup) {
     // If the picture cannot be loaded, quietly go back to the plain box shape.
-    modelGroup.image.addEventListener("error", () => {
+    modelGroup.image.onerror = () => { // a property, so redraws replace it rather than pile up
       link.replaceWith(buildIsoInteriorItem(cam, { ...cab, model: null }, x0, y0, x1, y1, rot, isHere, shouldAllowClick, maxHeightCap).node);
-    });
+    };
   }
   return { node: link, top };
 }

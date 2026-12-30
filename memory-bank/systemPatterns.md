@@ -72,7 +72,7 @@ Optional mode switch (`FMI_HTTPS` / `--https`) applied to BOTH servers (an https
 ## Frontend (`frontend/`)
 Multi-page, ES modules: `js/api.js` (fetch wrapper), `js/ui.js` (h() builder, half-image locationTile, larger-thumb itemRow with full Floor + code path, shell),
 `js/minimap.js` (streamlined 3D home map card showing only floor pills + 3D cutaway map + Edit map button; tap room/cabinet opens it; "You are here" on place/item pages),
-`js/map.js` (`map.html`: dedicated 2D 40x28 grid editor with Clear all rooms / Remove from map via `plan_unplaced`, exact Width x Length inputs, overlap-tolerant dragging checked on Save, floor CRUD, stairs, undo),
+`js/map.js` (`map.html`: dedicated 2D 40x28 grid editor with Clear all rooms / Remove from map via `plan_unplaced`, exact Width x Length inputs, overlap-tolerant dragging checked on Save, floor CRUD, stairs, undo: `remember()` before each change; furniture removal is kept in the `removed` set and deleted by `deleteRemoved()` before positions are saved; history is cleared on Save and floor removal),
 one script per page. User text is only inserted via textContent (no innerHTML). Auth pages: `login`, `signup`, `verify`, `forgot` (public) and `account`; shared helpers in `js/authkit.js`. `api.js` keeps the token in localStorage only in two-server mode, and resets/sets `fmi_active_home_id` on every sign-in (home ids are per account).
 
 ## 3D models (`services/modelfiles.py`, `routers/models3d.py`, `routers/admin_models.py`, `frontend/js/model3d.js`)
@@ -83,8 +83,8 @@ one script per page. User text is only inserted via textContent (no innerHTML). 
 
 ## 3D map drawing (`js/minimap.js`)
 - Every solid in the scene (walls, partitions, windows, door posts/leaf, stairs, furniture, models) has a 3D box and is ordered by `isosort.sortBoxes`; flat ground (floor, door swing) goes in `floorLayer`. Do not go back to sorting by centre depth; a new solid needs a box.
-- Height: `heightScale(cab)` from `plan_height`; built-in shapes stretch through `zAt()`, the pin follows (`interiorItemTopZ`), under-stairs furniture stays capped. Sprites are orthographic and cannot be stretched in 2D: `modelstretch.js` re-renders the GLB (cached per file + percent, normal height until ready).
-- Camera: no lock. Sideways pointer drag rotates (`touch-action: pan-y` when not zoomed), snaps to 22.5 degrees on release.
+- Height: `heightScale(cab)` from `plan_height`; built-in shapes stretch through `zAt()`, the pin follows (`interiorItemTopZ`), under-stairs furniture stays capped. Sprites are orthographic and cannot be stretched in 2D: `modelstretch.js` re-renders the GLB at 64 angles (cached per file + percent; the saved 16-angle sheet shows until ready). The same redraw happens when the camera is between saved angles, so turning is fine-grained.
+- Camera: no lock. Sideways pointer drag rotates (`touch-action: pan-y` when not zoomed), snaps to 5.625 degrees on release (22.5 if `detailUnavailable()`).
 
 ## Shared homes and roles
 - `Home.owner_id` = the account that owns/pays for the home. EVERY row inside a home (Location, Floor, Item, Photo) carries `home_id` and an `owner_id` equal to the HOME OWNER (not the uploader), so quotas/counts stay per owner (`services/quota.py`, counts use `fmi_unscoped`).

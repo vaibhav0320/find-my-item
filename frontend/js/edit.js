@@ -1,12 +1,12 @@
 // Change the details of an existing item (?item=ID) or place (?place=ID).
 // Photos are changed on the item / place page itself; label codes and positions never change.
-import { api } from "./api.js?v=27";
+import { api } from "./api.js?v=30";
 import {
   CABINET_TYPES, MAP_FACING, button, codeChip, confirmSheet, errorBox, field, fill, h, locationIconName, mountShell, params, pillGroup,
   showError, stepper, submitWith, thumb,
-} from "./ui.js?v=27";
-import { placePicker } from "./placepicker.js?v=27";
-import { modelThumb, openModelPicker } from "./modelpicker.js?v=27";
+} from "./ui.js?v=30";
+import { placePicker } from "./placepicker.js?v=30";
+import { modelThumb, openModelPicker } from "./modelpicker.js?v=30";
 
 const itemId = Number(params.get("item")) || null;
 const placeId = Number(params.get("place")) || null;

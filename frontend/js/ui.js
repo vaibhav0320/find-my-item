@@ -1,7 +1,7 @@
 // Small UI kit: tiny element builder + the shared pieces (thumbnail, code chip, tiles, rows, shell).
 // All user text goes through textContent, never innerHTML.
-import { api, mediaUrl } from "./api.js?v=27";
-import { activeRole, chooseDefaultHome, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=27";
+import { api, mediaUrl } from "./api.js?v=30";
+import { activeRole, chooseDefaultHome, getActiveHomeId, loadHomes, setActiveHomeId } from "./homes.js?v=30";
 
 // `html:` is only for our own static SVG icons. Anything else (or anything that looks like script) is refused,
 // so user text can never be turned into markup by accident.
@@ -103,6 +103,7 @@ const ICONS = {
   camera:
     '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   chevron: '<path d="M9 5l7 7-7 7"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3M14 20h3M20 20v1"/>',

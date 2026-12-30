@@ -1,9 +1,9 @@
-import { api } from "./api.js?v=27";
-import { adoptHomeFromRecord, homeScope } from "./homes.js?v=27";
-import { homeMinimap } from "./minimap.js?v=27";
+import { api } from "./api.js?v=30";
+import { adoptHomeFromRecord, homeScope } from "./homes.js?v=30";
+import { homeMinimap } from "./minimap.js?v=30";
 import {
-  button, codeChip, confirmSheet, emptyState, errorBox, fileButton, h, itemRow, locationIconName, locationTile,
-  MAP_FACING, mountShell, params, photoImg, plural, showError, thumb, fill } from "./ui.js?v=27";
+  button, codeChip, confirmSheet, emptyState, errorBox, h, icon, itemRow, locationIconName, locationTile,
+  MAP_FACING, mountShell, params, plural, showError, thumb, fill } from "./ui.js?v=30";
 
 const id = Number(params.get("id"));
 const shell = mountShell({ title: "Loading…", activeTab: "home" });
@@ -38,49 +38,117 @@ async function load() {
   }
 }
 
-function identity(loc, err) {
+// One card for everything about this place: picture on the left, name, details and actions on the right.
+function placeCard(loc, { err, inRoom, parentHref }) {
+  const isRoom = loc.kind === "room";
   const bits = [loc.type, loc.position && loc.kind === "container" ? `${loc.position} position` : null].filter(Boolean);
-  return h(
-    "div",
-    { class: "card detail-card" },
-    h(
-      "div",
-      { class: "detail-hero" },
-      thumb(loc, {
-        size: 72,
-        fallback: locationIconName(loc),
-        imgClass: "photo-big",
-        fullUrl: loc.photo_url,
-        alt: `Photo of ${loc.name}`,
-        onChangeFile: async ([file]) => {
+  const mapRot = [0, 90, 180, 270].includes(loc.plan_rot) ? loc.plan_rot : 0;
+
+  // The picture is half the card wide, so use the full photo rather than the small list thumbnail.
+  const picture = thumb({ ...loc, thumb_url: loc.photo_url || loc.thumb_url }, {
+    size: 160,
+    fallback: locationIconName(loc),
+    imgClass: "photo-big",
+    fullUrl: loc.photo_url,
+    alt: `Photo of ${loc.name}`,
+    onChangeFile: async ([file]) => {
+      try {
+        await api.locations.uploadPhoto(loc.id, file);
+        load();
+      } catch (ex) {
+        err.show(ex.message || String(ex));
+      }
+    },
+    onRemove: loc.has_photo
+      ? async () => {
+          if (!(await confirmSheet("Remove this photo?", { confirmLabel: "Remove photo", danger: true }))) return;
           try {
-            await api.locations.uploadPhoto(loc.id, file);
+            await api.locations.removePhoto(loc.id);
             load();
           } catch (ex) {
             err.show(ex.message || String(ex));
           }
-        },
-        onRemove: loc.has_photo
-          ? async () => {
-              if (!(await confirmSheet("Remove this photo?", { confirmLabel: "Remove photo", danger: true }))) return;
-              try {
-                await api.locations.removePhoto(loc.id);
-                load();
-              } catch (ex) {
-                err.show(ex.message || String(ex));
-              }
-            }
-          : null,
-      }),
+        }
+      : null,
+  });
+
+  const turnOnMap = async () => {
+    try {
+      await api.locations.turnOnMap(loc.id, "right");
+      load();
+    } catch (ex) {
+      err.show(ex.message);
+    }
+  };
+
+  const removePlace = async () => {
+    if (!(await confirmSheet(`Remove "${loc.name}"? This cannot be undone.`, { confirmLabel: "Remove it", danger: true }))) return;
+    try {
+      await api.locations.remove(loc.id);
+      location.href = parentHref;
+    } catch (ex) {
+      err.show(ex.message || String(ex));
+      err.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  return h(
+    "div",
+    { class: "card detail-card place-card" },
+    h(
+      "div",
+      { class: "place-card-split" },
       h(
         "div",
-        { class: "detail-hero-text" },
+        { class: "place-card-media" },
+        picture,
+        h(
+          "div",
+          { class: "muted small" + (loc.has_photo ? "" : " needs-edit") },
+          loc.has_photo ? "Tap photo to view or edit" : "Tap icon to add a photo",
+        ),
+      ),
+      h(
+        "div",
+        { class: "place-card-info" },
+        h("h2", { class: "place-card-name" }, loc.name),
         codeChip(loc.code, loc.position),
         bits.length ? h("div", { class: "muted small" }, bits.join(" · ")) : null,
-        h("div", { class: "muted small" }, loc.has_photo ? "Tap photo to view or edit" : "Tap icon to add a photo"),
+        h("div", { class: "muted small" }, plural(loc.item_count || 0, "item")),
+        h(
+          "div",
+          { class: "place-card-actions" },
+          button("Add item", { href: `add.html?mode=item&location_id=${loc.id}`, primary: true, iconName: "plus" }),
+          button(isRoom ? "Add furniture" : "Add shelf or box", { href: `add.html?mode=cabinet&parent_id=${loc.id}`, iconName: "box" }),
+          button("Edit details", { href: `edit.html?place=${loc.id}`, iconName: "edit" }),
+          button("Print label", { href: `labels.html?id=${loc.id}`, iconName: "qr" }),
+          isRoom ? button("Arrange map", { href: `map.html?room=${loc.id}`, iconName: "map" }) : null,
+          inRoom ? button("Turn on map", { iconName: "rotateRight", needsEdit: true, onclick: turnOnMap }) : null,
+          button("Remove place", { danger: true, needsEdit: true, iconName: "trash", onclick: removePlace }),
+        ),
       ),
     ),
     loc.hint ? h("div", { class: "hint-box" }, h("strong", {}, "How to find it:"), h("span", {}, loc.hint)) : null,
+    inRoom
+      ? h(
+          "p",
+          { class: "muted small" },
+          `On the home map this faces ${MAP_FACING[mapRot] || "south"}.`,
+          h("span", { class: "needs-edit" }, " Use Turn on map, or Edit details → Turn on the map, to turn it left or right."),
+        )
+      : null,
+    h(
+      "details",
+      { class: "place-card-more needs-edit" },
+      h("summary", {}, icon("chevron", 20), "More options"),
+      h(
+        "div",
+        { class: "actions" },
+        button("Add many items here", { href: `bulk-add.html?location_id=${loc.id}`, iconName: "list" }),
+        button("Move items into here", { href: `bulk-move.html?to=${loc.id}`, iconName: "box" }),
+        loc.item_count ? button("Move items out of here", { href: `bulk-move.html?from=${loc.id}`, iconName: "back" }) : null,
+      ),
+    ),
   );
 }
 
@@ -107,9 +175,7 @@ function render(loc, children, items, parentHref, allLocations, floors) {
   const isRoom = loc.kind === "room";
   const parent = loc.parent_id ? allLocations.find((l) => l.id === loc.parent_id) : null;
   const inRoom = loc.kind === "container" && parent?.kind === "room";
-  const addChildLabel = isRoom ? "Add a shelf, cabinet or furniture here" : "Add a shelf, drawer or box here";
   const err = errorBox();
-  const mapRot = [0, 90, 180, 270].includes(loc.plan_rot) ? loc.plan_rot : 0;
   let pinnedItem = null;
   const itemsListEl = h("div", { class: "list" });
 
@@ -149,36 +215,7 @@ function render(loc, children, items, parentHref, allLocations, floors) {
 
   fill(main,
     err,
-    identity(loc, err),
-    h(
-      "div",
-      { class: "actions" },
-      button("Add an item here", { href: `add.html?mode=item&location_id=${loc.id}`, primary: true, iconName: "plus" }),
-      button(addChildLabel, { href: `add.html?mode=cabinet&parent_id=${loc.id}`, iconName: "box" }),
-      isRoom ? button("Arrange room map", { href: `map.html?room=${loc.id}`, iconName: "map" }) : null,
-      inRoom
-        ? button("Turn on map", {
-            iconName: "rotateRight",
-            onclick: async () => {
-              try {
-                await api.locations.turnOnMap(loc.id, "right");
-                load();
-              } catch (ex) {
-                err.show(ex.message);
-              }
-            },
-          })
-        : null,
-      button("Print this label", { href: `labels.html?id=${loc.id}`, iconName: "qr" }),
-      button("Change name or details", { href: `edit.html?place=${loc.id}`, iconName: "edit" }),
-    ),
-    inRoom
-      ? h(
-          "p",
-          { class: "muted small" },
-          `On the home map this faces ${MAP_FACING[mapRot] || "south"}. Use Turn on map or Change name or details → Turn on the map for left/right.`,
-        )
-      : null,
+    placeCard(loc, { err, inRoom, parentHref }),
     ...childSections(loc, children),
     h("h2", { class: "section-title" }, "Items kept here", h("span", { class: "count" }, `(${items.length})`)),
     items.length
@@ -188,33 +225,6 @@ function render(loc, children, items, parentHref, allLocations, floors) {
       ? h("p", { class: "muted small" }, `${plural(loc.item_count, "item")} in total, including everything inside.`)
       : null,
     mapCard,
-    h("h2", { class: "section-title" }, "Many items at once"),
-    h(
-      "div",
-      { class: "actions" },
-      button("Add many items here", { href: `bulk-add.html?location_id=${loc.id}`, iconName: "list" }),
-      button("Move items into here", { href: `bulk-move.html?to=${loc.id}`, iconName: "box" }),
-      loc.item_count ? button("Move items out of here", { href: `bulk-move.html?from=${loc.id}`, iconName: "back" }) : null,
-    ),
-    h(
-      "div",
-      { class: "actions" },
-      button("Remove this place", {
-        danger: true,
-        needsEdit: true,
-        iconName: "trash",
-        onclick: async () => {
-          if (!(await confirmSheet(`Remove "${loc.name}"? This cannot be undone.`, { confirmLabel: "Remove it", danger: true }))) return;
-          try {
-            await api.locations.remove(loc.id);
-            location.href = parentHref;
-          } catch (ex) {
-            err.show(ex.message || String(ex));
-            err.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        },
-      }),
-    ),
   );
 }
 

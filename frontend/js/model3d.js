@@ -6,7 +6,7 @@
 //   2. shows it so they can pick the front (`createViewer`),
 //   3. draws it from 16 camera angles with the map's own projection into one picture (`makeSprites`),
 //      which the map then shows instead of the plain box shape.
-import { C1, C2 } from "./isoconst.js?v=27";
+import { C1, C2 } from "./isoconst.js?v=30";
 
 let threePromise = null;
 export function loadThree() {
@@ -381,7 +381,7 @@ export async function matchFront(model, meta, picture) {
     return { front, off: Math.abs(bw - meta.bw) + Math.abs(bd - meta.bd) };
   });
   const closest = Math.min(...fits.map((f) => f.off));
-  const views = [0, Math.floor(meta.frames / 4)];
+  const views = [0, 1, 2, 3].map((quarter) => Math.floor((quarter * meta.frames) / 4));
   const size = 48;
   const small = document.createElement("canvas");
   small.width = size;

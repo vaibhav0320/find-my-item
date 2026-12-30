@@ -324,7 +324,7 @@ const totalTimer = setTimeout(() => {
     await go("index.html", ".plan-iso");
     expect(!(await page.$(".minimap-lock-btn")), "there should be no lock button any more");
     const yaw = () => page.$eval(".minimap-angle-readout", (e) => parseInt(e.textContent, 10));
-    const snapped = Array.from({ length: 16 }, (_, k) => Math.round(k * 22.5));
+    const snapped = Array.from({ length: 64 }, (_, k) => Math.round(k * 5.625) % 360);
     expect((await yaw()) === 45, "the map should start at its usual angle");
     await page.$eval(".plan-iso", (e) => e.scrollIntoView({ block: "center" }));
     await sleep(150);
@@ -406,6 +406,7 @@ const totalTimer = setTimeout(() => {
   await step("bedroom groups cabinets and offers bulk buttons", async () => {
     await go("location.html?id=4", ".tile");
     await settle();
+    await page.click(".place-card-more > summary");
     const t = await pageText();
     expect(t.includes("Loft cabinets"), "loft group missing");
     expect(t.includes("Add many items here") && t.includes("Move items into here") && t.includes("Move items out of here"), "bulk buttons missing");
@@ -736,8 +737,8 @@ const totalTimer = setTimeout(() => {
   });
 
   await step("edit place: rename keeps the label code", async () => {
-    await go("location.html?id=8", ".actions");
-    await clickText("a.btn", "Change name or details");
+    await go("location.html?id=8", ".place-card");
+    await clickText("a.btn", "Edit details");
     await page.waitForSelector("form input[type=text]", { timeout: 8000 });
     expect((await pageText()).includes("BED-L2"), "code not shown");
     await shot("16-edit-place");
@@ -1477,6 +1478,153 @@ const totalTimer = setTimeout(() => {
     const cut = await page.evaluate(() =>
       document.querySelector(".plan-pin-callout").getBoundingClientRect().top - document.querySelector(".plan-iso").getBoundingClientRect().top);
     expect(cut >= 0, `the pin's name label is cut off at the top by ${-cut}px`);
+  });
+
+  await step("3D models: turning the map by hand turns the model in small steps without blinking", async () => {
+    // back to normal height, so the saved 16-picture sheet is what is on screen before the drag
+    const place = await api(`/api/locations/${sofaId}`, { token: secondToken });
+    await api("/api/locations/map-layout", {
+      method: "PUT",
+      token: secondToken,
+      body: { containers: [{ id: sofaId, x: place.plan_x, y: place.plan_y, w: place.plan_w, h: place.plan_h, rot: place.plan_rot, height: 100 }] },
+    });
+    expect((await api(`/api/locations/${sofaId}`, { token: secondToken })).plan_height === 100, "the sofa's height was not reset");
+    await page.evaluate(() => localStorage.removeItem("fmi_map_yaw_deg"));
+    await go(`location.html?id=${sofaId}`, '.plan-model-sprite[data-frames="16"]');
+    await page.$eval(".plan-iso", (e) => e.scrollIntoView({ block: "center" }));
+    await sleep(300);
+    const b = await planBox();
+    const y = b.y + b.h * 0.8;
+    let x = b.x + b.w / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move((x -= 12), y, { steps: 3 });
+    await page.waitForSelector('.plan-model-sprite[data-frames="64"]', { timeout: 30000 });
+    await page.evaluate(() => (window.__modelImage = document.querySelector(".plan-model-sprite image")));
+    const seen = new Set();
+    for (let i = 0; i < 8; i++) {
+      await page.mouse.move((x -= 6), y);
+      await sleep(80);
+      const now = await page.$eval(".plan-model-sprite", (e) => ({
+        view: e.getAttribute("viewBox"),
+        same: e.querySelector("image") === window.__modelImage,
+      }));
+      expect(now.same, "the model's picture was thrown away and loaded again mid-drag");
+      seen.add(now.view);
+      if (i % 4 === 1) await shot(`32d-turning-model-${(i - 1) / 4}`);
+    }
+    await page.mouse.up();
+    await settle();
+    // 48px of dragging is about 26 degrees: at least four 5.6 degree steps (16 pictures would give one or two)
+    expect(seen.size >= 4, `the model should turn in small steps, saw only ${seen.size} pictures`);
+    expect((await page.$('.plan-model-sprite[data-frames="64"]')) !== null, "the detailed pictures should stay after the drag");
+    await clickText(".minimap-rotate-bar button", "Reset angle");
+  });
+
+  await step("map editor: undo takes back unsaved changes, and nothing after saving", async () => {
+    const make = (body) => api("/api/locations", { method: "POST", body, token: secondToken });
+    const room = await make({ name: "Undo room" });
+    const bench = await make({ name: "Undo bench", parent_id: room.id, type: "Table", position: "Floor" });
+    const crate = await make({ name: "Full crate", parent_id: room.id, type: "Box", position: "Floor" });
+    const torch = await api("/api/items", { method: "POST", body: { name: "Torch", location_id: crate.id }, token: secondToken });
+    const attic = await api("/api/floors", { method: "POST", body: { name: "Attic", level: 7 }, token: secondToken });
+    const inside = async () => (await api("/api/locations", { token: secondToken })).filter((l) => l.parent_id === room.id).map((l) => l.name).sort().join();
+    const pills = () => page.$$eval('.map-stairs-pills[aria-label^="Items inside"] .pill', (els) => els.map((e) => e.textContent.split(" (")[0]).sort().join());
+    const UNDO = '.map-canvas-actions button[title^="Undo"]';
+    const undoOff = () => page.$eval(UNDO, (e) => e.disabled);
+    const undo = async () => { await page.click(UNDO); await sleep(700); };
+    const press = async (sel, text) => {
+      const ok = await page.$$eval(sel, (els, t) => { const el = els.find((e) => e.textContent.trim() === t); el?.click(); return Boolean(el); }, text);
+      expect(ok, `no ${sel} reading "${text}"`);
+      await sleep(600); // a confirm sheet, if any, is pressed by the harness
+    };
+    const addShelf = async () => {
+      await press(".map-quick-bar button", "Add shelf / furniture");
+      await page.click(".map-add-furn-form button[type=submit]");
+      await page.waitForFunction(() => !document.querySelector(".map-add-furn-form"), { timeout: 8000 });
+      await sleep(400);
+    };
+    const open = () => go(`map.html?room=${room.id}`, ".map-inspector");
+    const START = "Full crate,Undo bench";
+
+    await open();
+    expect(await undoOff(), "there is nothing to undo yet");
+    // a move only redraws in place: the button must still wake up
+    await press(".plan-pad button", "↓ Down");
+    if (await undoOff()) await press(".plan-pad button", "↑ Up");
+    expect(!(await undoOff()), "Undo stayed greyed out after moving something");
+    await undo();
+    expect(await undoOff(), "one move should be one undo step");
+
+    await addShelf();
+    expect((await inside()).includes("Shelf"), "the shelf was not added");
+    for (const [size, name] of [["Normal text", "34-map-undo-button"], ["Extra large text", "34b-map-undo-button-xlarge"]]) {
+      await page.click(`button[aria-label="${size}"]`);
+      await page.$eval(UNDO, (e) => e.scrollIntoView({ block: "center" }));
+      await sleep(300);
+      await shot(name);
+      expect((await overflow()) <= 1, `map.html overflows horizontally with the Undo button (${size})`);
+    }
+    await page.click('button[aria-label="Normal text"]');
+    await undo();
+    expect((await inside()) === START && (await pills()) === START, "Undo should take the new shelf away, got " + (await inside()));
+    await addShelf();
+    await page.keyboard.down("Control");
+    await page.keyboard.press("z");
+    await page.keyboard.up("Control");
+    await sleep(700);
+    expect((await inside()) === START, "Ctrl+Z should undo too");
+
+    await press('.map-stairs-pills[aria-label^="Items inside"] .pill', "Full crate (Box)");
+    await press(".map-inspector button", "Remove");
+    expect((await pageText()).includes("has things stored in it"), "a full box must not be removable");
+    expect((await pills()) === START, "the full box disappeared");
+
+    await press('.map-stairs-pills[aria-label^="Items inside"] .pill', "Undo bench (Table)");
+    await press(".map-inspector button", "Remove");
+    expect((await pills()) === "Full crate", "the bench should leave the editor, got " + (await pills()));
+    expect((await inside()) === START, "the bench must not be deleted before saving");
+    await undo();
+    expect((await pills()) === START, "Undo should bring the bench back");
+
+    // a room made inside this one, then undone
+    const rooms = async () => (await api("/api/locations?parent_id=null", { token: secondToken })).map((r) => r.name);
+    await press(".map-inspector button", "Add a room inside");
+    await page.type("#inner-room-name", "Undo bathroom");
+    await press(".map-inspector button", "Add the new room");
+    await sleep(600);
+    expect((await rooms()).includes("Undo bathroom"), "the inner room was not made");
+    await undo();
+    expect(!(await rooms()).includes("Undo bathroom"), "Undo should take the new room away");
+
+    // undo returns to where the change was made
+    await press(".plan-pad button", "↓ Down");
+    if (await undoOff()) await press(".plan-pad button", "↑ Up");
+    await press(".map-quick-bar button", "Back to floor map");
+    await undo();
+    expect((await pageText()).includes("Inside Undo room"), "Undo should show the room the change was in");
+
+    // removing a piece is only final once saved
+    await press('.map-stairs-pills[aria-label^="Items inside"] .pill', "Undo bench (Table)");
+    await press(".map-inspector button", "Remove");
+    await page.click('button[aria-label="Save map"]');
+    await page.waitForFunction(() => location.pathname.endsWith("/index.html"), { timeout: 8000 });
+    expect((await inside()) === "Full crate", "saving should delete the removed bench, got " + (await inside()));
+    await open();
+    expect(await undoOff(), "after saving there must be nothing to undo");
+
+    // removing a floor saves straight away, so it empties the list
+    await press(".plan-pad button", "↓ Down");
+    if (await undoOff()) await press(".plan-pad button", "↑ Up");
+    await press(".map-quick-bar button", "Back to floor map");
+    await press(".plan-floors .pill", "Attic");
+    await press("button", "Remove this floor");
+    await sleep(800);
+    expect(!(await api("/api/floors", { token: secondToken })).some((f) => f.id === attic.id), "the floor was not removed");
+    expect(await undoOff(), "what was saved with the floor removal cannot be undone");
+
+    await api(`/api/items/${torch.id}`, { method: "DELETE", token: secondToken });
+    for (const id of [crate.id, room.id]) await api(`/api/locations/${id}`, { method: "DELETE", token: secondToken });
   });
 
   await step("3D models: the owner shares it, an administrator sees and approves it, others can use it", async () => {

@@ -199,7 +199,7 @@ async function request(path, { method = "GET", body, redirectOnAuth = true } = {
       }
     }
     const err = parseErrorBody(await res.text());
-    throw new Error(apiErrorMessage(res.status, err));
+    throw Object.assign(new Error(apiErrorMessage(res.status, err)), { status: res.status });
   }
   return res.status === 204 ? null : res.json();
 }

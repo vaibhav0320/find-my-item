@@ -1,5 +1,19 @@
 # Active Context
 
+## Latest: undo for map edits (assets `?v=30`, not committed)
+- `map.html`: Undo button next to Save (also Cmd/Ctrl+Z) covers layout edits, furniture/rooms added in the editor (deleted again, unless something was stored in them since) and furniture removals (only deleted on Save). Saving empties the undo list; so does removing a floor, which saves all changes first and says so. Floor add/rename are still immediate and not undoable. Cancel/leaving keeps added pieces and does not delete removed ones; "Reset to automatic" keeps removed pieces too.
+- Verified: e2e http (67) + https (8). Not tested on a real phone. Backend unchanged, backend tests not rerun.
+
+## Latest: uploaded models turn in small steps (assets `?v=29`, not committed)
+- Cause of the jumping: the saved sprite sheet has 16 angles (22.5 degrees). `js/modelstretch.js` now redraws from the `.glb` at 64 angles (5.6 degrees) when the map is at an angle between saved pictures, or the model has a custom height. No server or data change. `<image>` elements are reused between redraws; drag release snaps to 5.6 degrees (22.5 if the device cannot draw). `matchFront` compares all four sides.
+- Verified: e2e http (66) + https (8). Not tested on a real phone. The local DB had no uploaded models.
+- Also uncommitted in the working tree: a place-page card redesign from another chat (`location.js`, `styles.css`, e2e edits).
+
+## Latest: single card on the place page (assets now `?v=29`, not committed)
+- `location.js` `placeCard()`: photo in the left half (full photo, 3:4), name/code/details and all actions in the right half; bulk add/move under a "More options" `<details>`. Short labels: Add item, Add furniture / Add shelf or box, Edit details, Print label, Arrange map / Turn on map, Remove place. CSS `.place-card*` stacks the photo above via a container query (extra large text).
+- Only the place page changed (user's choice); item page, tiles and item lists are unchanged.
+- Verified: 65 http e2e checks on HEAD + this change only (screenshots at 390px in 3 text sizes and at 320px), then 66 on the working tree together with a separate `modelstretch.js`/`minimap.js` edit made in parallel. Not run: https e2e, backend tests (no backend change).
+
 ## Latest: 3D map draw order, furniture height, rotate without unlocking (assets `?v=27`, not committed)
 - **Draw order:** `js/isosort.js` sorts real 3D boxes (screen overlap + separating axis + topological sort) instead of centre depth, so items by a wall no longer paint over it. After a drag the angle snaps to 22.5 degrees.
 - **Height:** `Location.plan_height` (50-200%, NULL = 100), "Height %" control in "Arrange inside room". Width/Depth unchanged (user's choice: models keep their shape). Uploaded models are redrawn in the browser (`js/modelstretch.js`, `model3d.makeSprites({stretch})`, `matchFront`).

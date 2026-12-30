@@ -2,9 +2,9 @@
 // - Floor view: place/resize rooms on the 40 x 28 grid, manage multiple doors (including Narrow/Standard/Wide widths), and place ↑/↓ stairs.
 // - Inside-room view: zoom into any room to arrange doors, shelves, tables, sofas, beds, wardrobes, wall units, and lofts (or add new ones).
 // - Rooms, stairs, and interior items never snap back mid-drag; overlaps are highlighted visually and checked when saving.
-import { api } from "./api.js?v=27";
-import { openModelPicker } from "./modelpicker.js?v=27";
-import { getActiveHomeId, homeScope } from "./homes.js?v=27";
+import { api } from "./api.js?v=30";
+import { openModelPicker } from "./modelpicker.js?v=30";
+import { getActiveHomeId, homeScope } from "./homes.js?v=30";
 import {
   DOOR_SVG,
   DOOR_WIDTHS,
@@ -42,7 +42,7 @@ import {
   stairsSvgFor,
   targetFloorForStair,
   underStairsFreeRect,
-} from "./minimap.js?v=27";
+} from "./minimap.js?v=30";
 import {
   area,
   compatible,
@@ -55,7 +55,7 @@ import {
   resizeShape,
   wallCrosses,
   wallRuns,
-} from "./shapes.js?v=27";
+} from "./shapes.js?v=30";
 import {
   CABINET_TYPES,
   button,
@@ -73,7 +73,7 @@ import {
   plural,
   showError,
   thumb,
-} from "./ui.js?v=27";
+} from "./ui.js?v=30";
 
 const { main } = mountShell({ title: "Edit map", backHref: "index.html", activeTab: "home" });
 
@@ -284,7 +284,9 @@ function renderEditor(allLocations, rooms, floorsIn) {
     ? [{ id: null, name: "Ground floor", level: 0, stairs_x: null, stairs_y: null, stairs: [] }]
     : [...floorsIn].sort((a, b) => a.level - b.level || a.id - b.id);
   const defaultFloorId = () => (floors.find((f) => f.level === 0) ?? floors[0]).id;
-  const childrenOf = (parentId) => allLocations.filter((l) => l.parent_id === parentId);
+  // furniture taken away but not deleted until the map is saved (so Undo can bring it back)
+  let removed = new Set();
+  const childrenOf = (parentId) => allLocations.filter((l) => l.parent_id === parentId && !removed.has(l.id));
   const tierOf = (loc) => (loc.position === "Loft" ? "Loft" : loc.position === "Wall" ? "Wall" : "Floor");
 
   let plan = computeLayout(rooms, defaultFloorId());
@@ -345,7 +347,9 @@ function renderEditor(allLocations, rooms, floorsIn) {
   let newLength = 8;
   let saving = false;
   let floorForm = null; // { mode: "up" | "down" | "rename", value }
-  let history = [];
+  let history = []; // unsaved changes, newest last: { state, view, created (id of a place that step added) }
+  let undoing = false;
+  let dragging = false;
   let geo = [];
   let gapLayer = null;
   let planEl = null;
@@ -366,16 +370,101 @@ function renderEditor(allLocations, rooms, floorsIn) {
       stairs: [...stairs],
       itemPlan: [...itemPlan],
       itemHeight: [...itemHeight],
+      removed: [...removed],
     });
   const restore = (text) => {
     const s = JSON.parse(text);
     plan = new Map(s.plan.map(([k, v]) => [k, fixDoor(v)]));
+    const current = stairs;
     stairs = new Map(s.stairs.map(([k, v]) => [k, Array.isArray(v) ? v.map((st) => ({ ...st })) : []]));
+    for (const [floorId, list] of current) if (!stairs.has(floorId)) stairs.set(floorId, list); // a floor added since
+    removed = new Set(s.removed || []);
     if (Array.isArray(s.itemPlan)) {
       itemPlan = new Map(s.itemPlan.map(([k, v]) => [k, { ...v }]));
     }
     if (Array.isArray(s.itemHeight)) itemHeight = new Map(s.itemHeight);
   };
+
+  // ---------- undo ----------
+  const currentView = () => ({
+    floorId: currentFloorId, insideRoomId, selectedRoomId, selectedStairIdx, selectedItemId, selectedDoorIdx,
+  });
+  // Call just before a change (or pass the state from before it). `created` = a place this step added on the server.
+  function remember(before = snapshot(), created = null) {
+    history.push({ state: before, view: currentView(), created });
+  }
+
+  const undoBtn = button("Undo", { small: true, iconName: "undo", onclick: () => undo() });
+  undoBtn.title = "Undo (Ctrl or ⌘ + Z)";
+  function syncUndo() {
+    // a tap that changed nothing is not a step (mid-drag the picture is not final, so leave the list alone)
+    while (!dragging && history.length && !history.at(-1).created && history.at(-1).state === snapshot()) history.pop();
+    undoBtn.disabled = undoing || saving || !history.length;
+  }
+
+  // Go back to where the change was made, so the person sees it being undone.
+  function showAgain(view) {
+    if (floors.some((f) => f.id === view.floorId)) currentFloorId = view.floorId;
+    insideRoomId = view.insideRoomId && plan.has(view.insideRoomId) ? view.insideRoomId : null;
+    selectedRoomId = view.selectedRoomId && plan.has(view.selectedRoomId) ? view.selectedRoomId : null;
+    selectedStairIdx =
+      view.selectedStairIdx !== null && stairsOnFloor(currentFloorId)[view.selectedStairIdx] ? view.selectedStairIdx : null;
+    selectedItemId = view.selectedItemId;
+    selectedDoorIdx = view.selectedDoorIdx;
+    selectedPart = null;
+    innerForm = null;
+    addItemForm = null;
+  }
+
+  function forgetPlace(id) {
+    for (const list of [allLocations, rooms]) {
+      const at = list.findIndex((l) => l.id === id);
+      if (at >= 0) list.splice(at, 1);
+    }
+    itemPlan.delete(id);
+    plan.delete(id);
+    removed.delete(id);
+  }
+
+  async function undo() {
+    if (undoing || saving || dragging || !history.length) return;
+    const step = history.at(-1);
+    undoing = true;
+    syncUndo();
+    let message = "";
+    try {
+      if (step.created) {
+        // this step added a place: take it away again, unless something has been stored in it meanwhile
+        const name = allLocations.find((l) => l.id === step.created)?.name || "That place";
+        try {
+          await api.locations.remove(step.created);
+          forgetPlace(step.created);
+        } catch (ex) {
+          if (ex.status === 404) forgetPlace(step.created);
+          else if (ex.status === 409) message = `${name} has things stored in it now, so it was kept.`;
+          else throw ex;
+        }
+      }
+      history.splice(history.indexOf(step), 1);
+      if (!message) {
+        restore(step.state);
+        showAgain(step.view);
+      }
+    } catch (ex) {
+      message = ex.message || String(ex);
+    }
+    undoing = false;
+    paint();
+    if (message) err.show(message);
+    else err.hidden = true;
+  }
+
+  window.addEventListener("keydown", (ev) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey || ev.key.toLowerCase() !== "z") return;
+    if (ev.target.closest?.("input, textarea, select") || document.querySelector(".sheet")) return;
+    ev.preventDefault();
+    undo();
+  });
 
   // Clamp any explicitly placed interior items if their parent room was shrunk
   function clampItemsToRoom(roomId, rw, rh) {
@@ -431,7 +520,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const e = plan.get(roomId);
     if (!e) return;
     if (!next) return err.show("That would split the room in two. A room must stay in one piece.");
-    history.push(snapshot());
+    remember();
     plan.set(roomId, next);
     settleItems();
     err.hidden = true;
@@ -524,13 +613,14 @@ function renderEditor(allLocations, rooms, floorsIn) {
   }
 
   // Put a room (not yet on the map, or brand new) inside another one.
-  function placeInside(outerId, room) {
+  function placeInside(outerId, room, created = null) {
     const e = plan.get(outerId);
     const open = largestRect(e.w, e.h, floorOf(outerId));
     const w = clamp(Math.floor(open.w / 2), MIN_ROOM, open.w);
     const h2 = clamp(Math.floor(open.h / 2), MIN_ROOM, open.h);
     if (open.w < MIN_ROOM || open.h < MIN_ROOM || w * h2 >= area(e)) {
-      return err.show("There is not enough open space in this room. Make it bigger first.");
+      err.show("There is not enough open space in this room. Make it bigger first.");
+      return false;
     }
     // bottom-right corner of the open space, door facing into the outer room
     const entry = fixDoor({
@@ -543,13 +633,14 @@ function renderEditor(allLocations, rooms, floorsIn) {
       walls: [],
       doors: [{ side: "W", offset: null }],
     });
-    history.push(snapshot());
+    remember(snapshot(), created);
     plan.set(room.id, entry);
     clampItemsToRoom(room.id, w, h2);
     settleItems();
     innerForm = null;
     err.hidden = true;
     paint();
+    return true;
   }
 
   async function createInside(outerId) {
@@ -562,7 +653,12 @@ function renderEditor(allLocations, rooms, floorsIn) {
       const created = await api.locations.create({ name, home_id: getActiveHomeId() });
       allLocations.push(created);
       rooms.push(created);
-      placeInside(outerId, created);
+      if (!placeInside(outerId, created, created.id)) {
+        // the room exists, it just did not fit: Undo can still take it away
+        remember(snapshot(), created.id);
+        innerForm = null;
+        paint();
+      }
     } catch (ex) {
       if (innerForm) innerForm.busy = false;
       paint();
@@ -865,6 +961,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       }
     }
     updateConflictBanner();
+    syncUndo();
   };
 
   function setRoomSize(id, nextW, nextH) {
@@ -883,7 +980,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       activeLengthCtrl?.set(e.h);
       return;
     }
-    history.push(snapshot());
+    remember();
     plan.set(id, updated);
     clampItemsToRoom(id, w, h2);
     settleItems();
@@ -908,7 +1005,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       const now = plan.get(id);
       if (now.x === e.x && now.y === e.y) return;
     }
-    history.push(before);
+    remember(before);
     settleItems();
     const next = plan.get(id);
     selectedDoorIdx = clamp(selectedDoorIdx, 0, next.doors.length - 1);
@@ -927,7 +1024,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       ? { ...cur, w: clamp(cur.w + dx, 1, e.w - cur.x), h: clamp(cur.h + dy, 1, e.h - cur.y) }
       : { ...cur, x: clamp(cur.x + dx, 0, e.w - cur.w), y: clamp(cur.y + dy, 0, e.h - cur.h) };
     if (next.x === cur.x && next.y === cur.y && next.w === cur.w && next.h === cur.h) return;
-    history.push(before);
+    remember(before);
     itemPlan.set(itemId, next);
     err.hidden = true;
     refresh();
@@ -943,7 +1040,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const x = clamp(cur.x, 0, e.w - w);
     const y = clamp(cur.y, 0, e.h - h2);
     if (w === cur.w && h2 === cur.h && x === cur.x && y === cur.y) return;
-    history.push(before);
+    remember(before);
     itemPlan.set(itemId, { ...cur, x, y, w, h: h2 });
     err.hidden = true;
     refresh();
@@ -951,7 +1048,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
 
   function setInteriorItemHeight(itemId, percent) {
     if (percent === heightOf(itemId)) return;
-    history.push(snapshot());
+    remember();
     itemHeight.set(itemId, percent);
     err.hidden = true;
     refresh();
@@ -970,7 +1067,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const nh = canSwap ? cur.w : cur.h;
     const nx = clamp(cur.x, 0, e.w - nw);
     const ny = clamp(cur.y, 0, e.h - nh);
-    history.push(before);
+    remember(before);
     itemPlan.set(itemId, { ...cur, x: nx, y: ny, w: nw, h: nh, rot: nextRot });
     err.hidden = true;
     refresh();
@@ -980,14 +1077,14 @@ function renderEditor(allLocations, rooms, floorsIn) {
   function resetInteriorItemAuto(itemId) {
     const cur = itemPlan.get(itemId);
     if (!cur) return;
-    history.push(snapshot());
+    remember();
     itemPlan.set(itemId, { unplaced: false, x: null, y: null, w: null, h: null, rot: cur.rot || 0 });
     err.hidden = true;
     paint();
   }
 
   function hideInteriorItem(roomId, itemId) {
-    history.push(snapshot());
+    remember();
     itemPlan.set(itemId, { unplaced: true, x: null, y: null, w: null, h: null, rot: 0 });
     if (selectedItemId === itemId) {
       const visible = [...effectiveRoomItems(roomId).keys()];
@@ -1002,7 +1099,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const loc = allLocations.find((l) => l.id === itemId);
     if (!e || !loc) return;
     const placed = freeItemSpot(roomId, loc, defaultItemSize(loc, e.w, e.h));
-    history.push(snapshot());
+    remember();
     itemPlan.set(itemId, { unplaced: false, ...placed, rot: 0 });
     selectedItemId = itemId;
     err.hidden = true;
@@ -1022,7 +1119,9 @@ function renderEditor(allLocations, rooms, floorsIn) {
         type: addItemForm.type,
         position: addItemForm.position,
       });
+      const before = snapshot();
       allLocations.push(created);
+      remember(before, created.id);
       const e = plan.get(roomId);
       const spot = freeItemSpot(roomId, created, defaultItemSize(created, e.w, e.h));
       itemPlan.set(created.id, { unplaced: false, ...spot, rot: 0 });
@@ -1037,33 +1136,45 @@ function renderEditor(allLocations, rooms, floorsIn) {
     }
   }
 
+  // Taken off now, deleted when the map is saved: until then Undo brings it back.
   async function deleteInteriorItem(room, item) {
+    try {
+      const now = await api.locations.get(item.id);
+      if (now.item_count || now.child_count) {
+        err.show(`${item.name} has things stored in it. Move or remove them first.`);
+        err.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    } catch (ex) {
+      err.show(ex.message || String(ex));
+      return;
+    }
     const ok = await confirmSheet(
-      `Remove "${item.name}" from ${room.name}? This cannot be undone.`,
+      `Remove "${item.name}" from ${room.name}? It is deleted when you press Save map. Until then, Undo brings it back.`,
       { confirmLabel: "Remove it", danger: true },
     );
     if (!ok) return;
-    try {
-      await api.locations.remove(item.id);
-      const idx = allLocations.findIndex((l) => l.id === item.id);
-      if (idx >= 0) allLocations.splice(idx, 1);
-      itemPlan.delete(item.id);
-      history = history.map((snapText) => {
-        const parsed = JSON.parse(snapText);
-        if (Array.isArray(parsed.itemPlan)) {
-          parsed.itemPlan = parsed.itemPlan.filter(([k]) => k !== item.id);
+    remember();
+    removed.add(item.id);
+    if (selectedItemId === item.id) selectedItemId = [...effectiveRoomItems(room.id).keys()][0] || null;
+    err.hidden = true;
+    paint();
+  }
+
+  // Delete what was taken away. This goes before saving positions: until then it still takes up its old spot.
+  async function deleteRemoved() {
+    for (const id of [...removed]) {
+      const name = allLocations.find((l) => l.id === id)?.name || "A place";
+      try {
+        await api.locations.remove(id);
+      } catch (ex) {
+        if (ex.status !== 404) {
+          removed.delete(id); // put it back, with the reason
+          throw new Error(`${name} was not removed: ${ex.message}`);
         }
-        return JSON.stringify(parsed);
-      });
-      if (selectedItemId === item.id) {
-        const visible = [...effectiveRoomItems(room.id).keys()];
-        selectedItemId = visible[0] || null;
       }
-      err.hidden = true;
-      paint();
-    } catch (ex) {
-      err.show(ex.message || String(ex));
-      paint();
+      forgetPlace(id);
+      history = history.filter((step) => step.created !== id);
     }
   }
 
@@ -1079,7 +1190,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
         hint: "Tucked into the open space under the stairs",
       });
       allLocations.push(created);
-      history.push(snapshot());
+      remember(snapshot(), created.id);
       itemPlan.set(created.id, {
         unplaced: false,
         x: zone.x,
@@ -1106,7 +1217,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const nx = clamp(cur.x + dx, 0, GRID_W - sw);
     const ny = clamp(cur.y + dy, 0, GRID_H - sh);
     if (nx === cur.x && ny === cur.y) return;
-    history.push(snapshot());
+    remember();
     const nextList = list.map((s, i) => (i === idx ? { ...s, x: nx, y: ny } : { ...s }));
     stairs.set(currentFloorId, nextList);
     err.hidden = true;
@@ -1121,7 +1232,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const { w: sw, h: sh } = stairDims(nextRot);
     const nx = clamp(cur.x, 0, GRID_W - sw);
     const ny = clamp(cur.y, 0, GRID_H - sh);
-    history.push(snapshot());
+    remember();
     const nextList = list.map((s, i) => (i === idx ? { ...s, x: nx, y: ny, rot: nextRot } : { ...s }));
     stairs.set(currentFloorId, nextList);
     err.hidden = true;
@@ -1142,7 +1253,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       findFreeSpot(curList.map(stairRect), [[STAIRS_W, STAIRS_H]]) ||
       { x: 0, y: 0 };
 
-    history.push(snapshot());
+    remember();
     const nextList = [...curList, { x: spot.x, y: spot.y, direction, rot: 0 }];
     stairs.set(currentFloorId, nextList);
 
@@ -1166,7 +1277,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
   function removeStair(idx) {
     const list = stairsOnFloor(currentFloorId);
     if (idx < 0 || idx >= list.length) return;
-    history.push(snapshot());
+    remember();
     const nextList = list.filter((_, i) => i !== idx);
     stairs.set(currentFloorId, nextList);
     selectedStairIdx = nextList.length ? Math.min(idx, nextList.length - 1) : null;
@@ -1185,7 +1296,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     if (!updated) {
       return err.show("All four walls of this room are full. Make the room wider or longer to add more doors.");
     }
-    history.push(snapshot());
+    remember();
     plan.set(roomId, updated);
     selectedDoorIdx = updated.doors.length - 1;
     err.hidden = true;
@@ -1195,7 +1306,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
   function removeDoor(roomId, doorIdx) {
     const e = plan.get(roomId);
     if (!e || e.doors.length <= 1) return;
-    history.push(snapshot());
+    remember();
     const remaining = e.doors.filter((_, i) => i !== doorIdx);
     const updated = fixDoor({ ...e, doors: remaining });
     plan.set(roomId, updated);
@@ -1209,7 +1320,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const h2 = clamp(newLength, MIN_ROOM, GRID_H);
     const taken = roomsOnFloor(currentFloorId).map((r) => plan.get(r.id));
     const spot = findFreeSpot(taken, [[w, h2]]) || { x: 0, y: 0, w, h: h2 };
-    history.push(snapshot());
+    remember();
     plan.set(room.id, fixDoor({ floor_id: currentFloorId, x: spot.x, y: spot.y, w: spot.w, h: spot.h, cuts: [], walls: [] }));
     clampItemsToRoom(room.id, spot.w, spot.h);
     settleItems();
@@ -1231,7 +1342,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       });
       if (!ok || !plan.has(id)) return;
     }
-    history.push(snapshot());
+    remember();
     plan.delete(id);
     if (insideRoomId === id) insideRoomId = null;
     if (selectedRoomId === id) {
@@ -1249,7 +1360,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
       { confirmLabel: "Clear all rooms", danger: true },
     );
     if (!ok) return;
-    history.push(snapshot());
+    remember();
     plan.clear();
     insideRoomId = null;
     selectedRoomId = null;
@@ -1314,7 +1425,9 @@ function renderEditor(allLocations, rooms, floorsIn) {
         : null;
     const curStairs0 = mode === "stairs" ? stairsOnFloor(currentFloorId).map((s) => ({ ...s })) : null;
     const s0 = mode === "stairs" && curStairs0[subIndex] ? { ...curStairs0[subIndex] } : null;
+    const unmoved = snapshot();
     let moved = false;
+    dragging = true;
 
     const onMove = (m) => {
       if (m.pointerId !== ev.pointerId) return;
@@ -1383,11 +1496,12 @@ function renderEditor(allLocations, rooms, floorsIn) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      dragging = false;
       if (!moved) return;
-      if (cancelled) {
-        restore(before);
+      if (cancelled || snapshot() === unmoved) {
+        restore(before); // nothing changed, so there is nothing to undo
       } else {
-        history.push(before);
+        remember(before);
         err.hidden = true;
         settleItems();
       }
@@ -1525,22 +1639,28 @@ function renderEditor(allLocations, rooms, floorsIn) {
     err.hidden = true;
     refreshBar();
     try {
+      if (reset) removed.clear(); // starting over keeps everything
+      else await deleteRemoved();
       const { positions, containers } = buildPayload(reset);
       await api.locations.saveMapLayout(positions, containers, getActiveHomeId());
-      if (!virtualFloor) {
-        for (const f of floors) {
-          const nextStairs = reset ? [] : stairsOnFloor(f.id);
-          const prevStairs = normalizeFloorStairs(f);
-          if (JSON.stringify(nextStairs) !== JSON.stringify(prevStairs)) {
-            Object.assign(f, await api.floors.update(f.id, { stairs: nextStairs }));
-          }
-        }
-      }
+      await saveStairs(reset);
+      history = []; // saved: nothing left to undo, also if the browser's Back button brings this page back
+      refreshBar();
       location.href = "index.html";
     } catch (ex) {
       saving = false;
+      paint();
       err.show(ex.message || String(ex));
-      refreshBar();
+    }
+  }
+
+  async function saveStairs(reset = false) {
+    if (virtualFloor) return;
+    for (const f of floors) {
+      const nextStairs = reset ? [] : stairsOnFloor(f.id);
+      if (JSON.stringify(nextStairs) !== JSON.stringify(normalizeFloorStairs(f))) {
+        Object.assign(f, await api.floors.update(f.id, { stairs: nextStairs }));
+      }
     }
   }
 
@@ -1586,10 +1706,14 @@ function renderEditor(allLocations, rooms, floorsIn) {
       return err.show("This floor still has rooms on the map. Remove them from the map or move them to another floor first.");
     }
     if (floors.length < 2) return err.show("A home needs at least one floor.");
-    if (!(await confirmSheet(`Remove the floor "${floor.name}"?`, { confirmLabel: "Remove floor", danger: true }))) return;
+    const note = history.length ? " Your other changes on this map will be saved too." : "";
+    if (!(await confirmSheet(`Remove the floor "${floor.name}"?${note}`, { confirmLabel: "Remove floor", danger: true }))) return;
     try {
+      await deleteRemoved();
       const { positions, containers } = buildPayload(false);
       await api.locations.saveMapLayout(positions, containers, getActiveHomeId());
+      await saveStairs();
+      history = []; // saved, so it can no longer be undone
       await api.floors.remove(floor.id);
       floors = floors.filter((f) => f.id !== floor.id);
       stairs.delete(floor.id);
@@ -1611,7 +1735,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
     const inner = innerSnapshot(id);
     const taken = roomsOnFloor(floorId).map((r) => plan.get(r.id));
     const spot = findFreeSpot(taken, [[e.w, e.h]]) || { x: 0, y: 0, w: e.w, h: e.h };
-    history.push(snapshot());
+    remember();
     plan.set(id, fixDoor({ ...e, ...spot, floor_id: floorId }));
     for (const [innerId, ie] of inner) {
       plan.set(innerId, { ...ie, x: ie.x + spot.x - e.x, y: ie.y + spot.y - e.y, floor_id: floorId });
@@ -1684,7 +1808,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
                 paint();
                 return;
               }
-              history.push(snapshot());
+              remember();
               plan.set(room.id, updated);
               err.hidden = true;
               refresh();
@@ -1702,7 +1826,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
           const cur = plan.get(room.id);
           const next = slideDoorAlongWall(cur, doorIdx, -1);
           if (JSON.stringify(next.doors) === JSON.stringify(cur.doors)) return;
-          history.push(snapshot());
+          remember();
           plan.set(room.id, next);
           err.hidden = true;
           refresh();
@@ -1714,7 +1838,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
           const cur = plan.get(room.id);
           const next = slideDoorAlongWall(cur, doorIdx, 1);
           if (JSON.stringify(next.doors) === JSON.stringify(cur.doors)) return;
-          history.push(snapshot());
+          remember();
           plan.set(room.id, next);
           err.hidden = true;
           refresh();
@@ -1740,7 +1864,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
           paint();
           return;
         }
-        history.push(snapshot());
+        remember();
         plan.set(room.id, updated);
         err.hidden = true;
         refresh();
@@ -1754,7 +1878,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
             onclick: () => {
               const next = moveDoorToNextWall(plan.get(room.id), doorIdx);
               if (!next) return err.show("No other wall has room for this door.");
-              history.push(snapshot());
+              remember();
               plan.set(room.id, next);
               err.hidden = true;
               refresh();
@@ -2529,21 +2653,6 @@ function renderEditor(allLocations, rooms, floorsIn) {
     activeItemHCtrl = null;
     activeItemTallCtrl = null;
 
-    const undoBtn = button("Undo", {
-      small: true,
-      onclick: () => {
-        restore(history.pop());
-        selectedDoorIdx = 0;
-        if (insideRoomId && !plan.has(insideRoomId)) insideRoomId = null;
-        if (selectedStairIdx !== null && !stairsOnFloor(currentFloorId)[selectedStairIdx]) {
-          selectedStairIdx = null;
-        }
-        err.hidden = true;
-        paint();
-      },
-    });
-    undoBtn.disabled = !history.length;
-
     const saveBtn = button(saving ? "Saving map…" : "Save map", {
       primary: true,
       iconName: "save",
@@ -2551,7 +2660,8 @@ function renderEditor(allLocations, rooms, floorsIn) {
       onclick: () => save(false),
     });
     saveBtn.disabled = saving;
-    fill(canvasActionsSlot, saveBtn);
+    syncUndo();
+    fill(canvasActionsSlot, undoBtn, saveBtn);
 
     // ---------- INSIDE-ROOM INSPECTOR ----------
     if (insideRoomId && plan.has(insideRoomId)) {
@@ -2831,7 +2941,6 @@ function renderEditor(allLocations, rooms, floorsIn) {
                 onclick: () => addUnderStairsShelf(room.id, openUnderZone),
               })
             : null,
-          undoBtn,
         ),
         buildShapeCard(room),
         addFormCard,
@@ -3003,7 +3112,7 @@ function renderEditor(allLocations, rooms, floorsIn) {
           { class: "field" },
           h("span", { class: "label" }, "Direction from this floor"),
           pillGroup(STAIR_DIRECTIONS, activeStair.direction, (dir) => {
-            history.push(snapshot());
+            remember();
             const nextList = stairsOnFloor(currentFloorId).map((s, i) => (i === sIdx ? { ...s, direction: dir } : { ...s }));
             stairs.set(currentFloorId, nextList);
             err.hidden = true;
@@ -3105,7 +3214,6 @@ function renderEditor(allLocations, rooms, floorsIn) {
           iconName: "plus",
           onclick: () => addStair("down"),
         }),
-        undoBtn,
       ),
       stairsListBar,
       selectedCard,

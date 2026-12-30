@@ -1,10 +1,10 @@
-import { api } from "./api.js?v=27";
-import { homeMinimap } from "./minimap.js?v=27";
-import { homeScope } from "./homes.js?v=27";
-import { mountInvitations } from "./invitations.js?v=27";
+import { api } from "./api.js?v=30";
+import { homeMinimap } from "./minimap.js?v=30";
+import { homeScope } from "./homes.js?v=30";
+import { mountInvitations } from "./invitations.js?v=30";
 import {
   button, emptyState, fill, h, icon, locationTile, mountShell, showError,
-} from "./ui.js?v=27";
+} from "./ui.js?v=30";
 
 const { main } = mountShell({ title: "Find My Item", activeTab: "home" });
 mountInvitations(main);

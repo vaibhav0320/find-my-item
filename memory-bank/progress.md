@@ -1,6 +1,9 @@
 # Progress
 
 ## Works
+- **Map editor undo (`?v=30`):** unsaved layout, added and removed furniture can be taken back; nothing after Save.
+- **Uploaded models while turning (`?v=29`):** 64 angles drawn in the browser on first drag; 16 saved ones until ready.
+- **Place page card (`?v=29`):** photo left half, details and actions right half, bulk actions under "More options" (`placeCard()` in `location.js`).
 - **3D map (`?v=27`):** box-based draw order (`isosort.js`), furniture/model height 50-200% (`Location.plan_height`), rotate by dragging or buttons with no lock. 391 backend tests, 65 http + 8 https browser checks. Real-phone touch not tested. Older notes below about the `Locked`/`Lock` button are superseded.
 - **Ownership transfer:** Make owner (password, quota check, charged to new owner, optional leave, email); account deletion blocked for shared owned homes unless handed over or deleted for everyone. `tests/test_transfer.py`.
 - **Invitation answers + starting home:** invited people accept or decline first (nothing visible before), `tests/test_sharing.py` (23 tests), e2e steps for accept, starting home, decline.

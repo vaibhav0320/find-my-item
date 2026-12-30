@@ -1,6 +1,6 @@
 // Settings (admin.html) — compact, icon-first controls for this account's map zoom and photo size.
-import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=27";
-import { loadHomes } from "./homes.js?v=27";
+import { DEFAULT_APP_SETTINGS, api } from "./api.js?v=30";
+import { loadHomes } from "./homes.js?v=30";
 import {
   button,
   errorBox,
@@ -12,7 +12,7 @@ import {
   pillGroup,
   showError,
   submitWith,
-} from "./ui.js?v=27";
+} from "./ui.js?v=30";
 
 const { main } = mountShell({ title: "Settings", backHref: "index.html", activeTab: "home" });
 

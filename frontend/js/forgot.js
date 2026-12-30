@@ -1,6 +1,6 @@
-import { api } from "./api.js?v=27";
-import { codeField, emailField, linkRow, resendButton, textLink } from "./authkit.js?v=27";
-import { button, errorBox, fill, h, icon, mountShell, passwordField, submitWith } from "./ui.js?v=27";
+import { api } from "./api.js?v=30";
+import { codeField, emailField, linkRow, resendButton, textLink } from "./authkit.js?v=30";
+import { button, errorBox, fill, h, icon, mountShell, passwordField, submitWith } from "./ui.js?v=30";
 
 const { main } = mountShell({ title: "Forgot password", hideTabs: true });
 
